@@ -1,6 +1,6 @@
 # itemD
 
-<img src="/assets/Just_One_More_Commit.png" alt="Just one more commit" width="360" />
+<img src="/assets/itemd-dragon.png" alt="itemd" width="240" />
 
 itemD is a framework-light TypeScript and Node.js coding-agent harness that
 keeps the runtime around the model visible: model calls, tool requests,
@@ -197,20 +197,20 @@ From a standalone installation, use `itemd --version` to show the installed
 release, `itemd --update` to download the latest platform binary, or
 `itemd --uninstall` to remove the binary while preserving configuration.
 
-The full-screen interface starts in dark mode. `/theme light` switches to a
-light terminal theme, `/theme dark` switches back, and `/theme` toggles the
+The full-screen interface starts in light mode. `/theme dark` switches to a
+dark terminal theme, `/theme light` switches back, and `/theme` toggles the
 current theme. Theme changes affect presentation only; the active provider,
 model, credentials, and agent state are unchanged.
 
 ### Contextual tips
 
 While an agent task is running, OpenTUI and the web interface show concise,
-local tips in a transient status area outside the transcript. Tips rotate on a
-bounded timer (`2s` initial delay, `10s` rotation interval), avoid repeating
-within the same session, and automatically hide whenever an approval prompt,
-error, picker, configuration menu, setup flow, command palette, or replay is
-active. Tips are never stored in session history, written to traces, or sent to
-the model.
+local tips in a transient status area outside the transcript. The first tip
+appears as soon as a task starts and rotates on a bounded `18s` interval,
+avoiding repeats within the same session and hiding automatically whenever an
+approval prompt, error, picker, configuration menu, setup flow, command
+palette, or replay is active. Tips are never stored in session history,
+written to traces, or sent to the model.
 
 Initial tip catalog (`src/ui/tips.ts`):
 
@@ -258,8 +258,8 @@ compile the TUI entrypoint into platform-specific standalone binaries:
 | Windows x64 | `itemd-windows-x64.exe` |
 
 To publish a release, update `package.json` to a new version, for example
-`0.1.9`, commit the change, and push it to `master`. The workflow
-creates the matching `v0.1.9` tag, generates GitHub release notes, and
+`0.1.10`, commit the change, and push it to `master`. The workflow
+creates the matching `v0.1.10` tag, generates GitHub release notes, and
 uploads all three binaries. If that tag already exists, no duplicate release
 is created. The binaries start the interactive OpenTUI interface; run
 `itemd --help` for the harmless smoke-test command.

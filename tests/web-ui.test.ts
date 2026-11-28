@@ -92,6 +92,8 @@ describe("web UI", () => {
     expect(html).toContain("action: '/resume'");
     expect(html).toContain("@keydown.escape.window=\"handleEscape()\"");
     expect(html).toContain("#logo { width: 64px; height: 56px");
+    expect(html).toContain("background: transparent");
+    expect(html).toContain("theme: 'light'");
     expect(html).toContain("class=\"controls\"");
     expect(html).toContain("class=\"tip\"");
     expect(html).toContain("x-show=\"visibleTip\"");
@@ -102,6 +104,12 @@ describe("web UI", () => {
     expect(html).toContain("filteredCommands");
     expect(html).not.toContain(">Send</button>");
     expect(html).not.toContain("class=\"sidebar\"");
+
+    const logoResponse = await fetch(withToken(browserUrl!, "/assets/logo.png"));
+    expect(logoResponse.status).toBe(200);
+    expect(logoResponse.headers.get("content-type")).toBe("image/png");
+    const logoBytes = new Uint8Array(await logoResponse.arrayBuffer());
+    expect(Array.from(logoBytes.slice(0, 4))).toEqual([0x89, 0x50, 0x4e, 0x47]);
 
     const editorResponse = await fetch(withToken(browserUrl!, "/api/input"), {
       method: "POST",

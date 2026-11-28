@@ -3,6 +3,7 @@ import {
   formatActivitySnapshot,
   formatShellApprovalPanel,
   resolveOpenTuiTipPresentation,
+  resolveShellApprovalKey,
 } from "../src/ui/opentui-activity.ts";
 
 describe("OpenTUI activity presentation", () => {
@@ -18,6 +19,15 @@ describe("OpenTUI activity presentation", () => {
     expect(formatShellApprovalPanel('"npm" "test"')).toContain(
       "[1] once    [2] allow this exact command later    [3] deny",
     );
+  });
+
+  test("resolves single-key shell approval presses for 1, 2, 3, and Escape", () => {
+    expect(resolveShellApprovalKey({ name: "1", sequence: "1" })).toBe("once");
+    expect(resolveShellApprovalKey({ name: "2", sequence: "2" })).toBe("always");
+    expect(resolveShellApprovalKey({ name: "3", sequence: "3" })).toBe("deny");
+    expect(resolveShellApprovalKey({ name: "escape" })).toBe("deny");
+    expect(resolveShellApprovalKey({ name: "1", ctrl: true })).toBeNull();
+    expect(resolveShellApprovalKey({ name: "a", sequence: "a" })).toBeNull();
   });
 
   test("shows a contextual tip only when busy and not preempted", () => {
@@ -80,8 +90,8 @@ describe("OpenTUI activity presentation", () => {
       return (lighter + 0.05) / (darker + 0.05);
     };
 
-    // Dark theme: muted (#8b949e) on panel (#161b22); Light theme: muted (#59636e) on panel (#ffffff)
-    expect(contrastRatio("#8b949e", "#161b22")).toBeGreaterThanOrEqual(4.5);
-    expect(contrastRatio("#59636e", "#ffffff")).toBeGreaterThanOrEqual(4.5);
+    // Dark theme: text (#f0f3f6) on panel (#161b22); Light theme: text (#1f2328) on panel (#ffffff)
+    expect(contrastRatio("#f0f3f6", "#161b22")).toBeGreaterThanOrEqual(7);
+    expect(contrastRatio("#1f2328", "#ffffff")).toBeGreaterThanOrEqual(7);
   });
 });

@@ -55,7 +55,7 @@ function sendHtml(
   response.end(html);
 }
 
-function page(title: string, body: string, theme: BrowserTheme = "dark"): string {
+function page(title: string, body: string, theme: BrowserTheme = "light"): string {
   const palette = theme === "light"
     ? {
         background: "#f6f8fa",
@@ -111,7 +111,7 @@ function setupForm(
   stored: ItemDConfiguration | null,
   initial: ItemDConfiguration,
   error?: string,
-  theme: BrowserTheme = "dark",
+  theme: BrowserTheme = "light",
 ): string {
   const provider = PROVIDER_CATALOG.find(
     (candidate) => candidate.id === initial.provider && candidate.enabled,
@@ -221,7 +221,7 @@ export async function runBrowserSetup(
   const token = randomBytes(24).toString("hex");
   const host = options.host ?? DEFAULT_HOST;
   const openBrowser = options.openBrowser ?? openBrowserUrl;
-  const theme: BrowserTheme = options.theme === "light" ? "light" : "dark";
+  const theme: BrowserTheme = options.theme === "dark" ? "dark" : "light";
 
   return new Promise((resolve) => {
     let settled = false;

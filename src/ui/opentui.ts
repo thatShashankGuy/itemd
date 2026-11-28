@@ -75,6 +75,7 @@ import {
   formatActivitySnapshot,
   formatShellApprovalPanel,
   resolveOpenTuiTipPresentation,
+  resolveShellApprovalKey,
 } from "./opentui-activity.ts";
 import {
   ContextualTipController,
@@ -135,7 +136,7 @@ const LIGHT_THEME: UiTheme = {
   selectionText: "#5c0010",
 };
 
-let COLORS: UiTheme = DARK_THEME;
+let COLORS: UiTheme = LIGHT_THEME;
 
 type LogColorRole =
   | "text"
@@ -172,11 +173,15 @@ const KEYBOARD_HELP =
   "Mouse drag     Select and copy transcript text\n" +
   "Ctrl+C         Exit itemD";
 
-const LOGO_ASSET_NAME = "Just_One_More_Commit.png";
+const LOGO_ASSET_BY_THEME: Record<ThemeName, string> = {
+  light: "itemd-dragon-light.png",
+  dark: "itemd-dragon-dark.png",
+};
 const MAX_REPLAY_CHOICES = 12;
 const REPLAY_EVENT_DELAY_MS = 120;
 
-function logoSource(): URL | Blob {
+function logoSource(themeName: ThemeName = COLORS.name): URL | Blob {
+  const assetName = LOGO_ASSET_BY_THEME[themeName];
   const bun = (
     globalThis as {
       Bun?: {
@@ -185,7 +190,7 @@ function logoSource(): URL | Blob {
     }
   ).Bun;
   const embeddedLogo = bun?.embeddedFiles?.find((file) =>
-    file.name?.includes(LOGO_ASSET_NAME),
+    file.name?.includes(assetName),
   );
 
   if (embeddedLogo !== undefined) {
@@ -193,8 +198,8 @@ function logoSource(): URL | Blob {
   }
 
   const assetPath = isStandaloneExecutable()
-    ? `assets/${LOGO_ASSET_NAME}`
-    : `../../assets/${LOGO_ASSET_NAME}`;
+    ? `assets/${assetName}`
+    : `../../assets/${assetName}`;
 
   return new URL(assetPath, import.meta.url);
 }
@@ -339,7 +344,7 @@ function configurationText(active: ActiveConfiguration): string {
 }
 
 export async function runOpenTui(options: OpenTuiOptions): Promise<void> {
-  COLORS = DARK_THEME;
+  COLORS = LIGHT_THEME;
   const initialActive = await runInitialSetup(options.config);
 
   if (initialActive === null) {
@@ -532,7 +537,7 @@ export async function runOpenTui(options: OpenTuiOptions): Promise<void> {
     id: "tip-text",
     content: "",
     width: "100%",
-    fg: COLORS.muted,
+    fg: COLORS.text,
     selectable: false,
     wrapMode: "word",
   });
@@ -939,6 +944,7 @@ export async function runOpenTui(options: OpenTuiOptions): Promise<void> {
     approvalText.content = "";
     renderTip();
     taskInput.setText("");
+    taskInput.blur();
     taskInput.placeholder = "itemD is working…";
     footer.content = DEFAULT_FOOTER_TEXT;
     footer.fg = COLORS.muted;
@@ -957,7 +963,7 @@ export async function runOpenTui(options: OpenTuiOptions): Promise<void> {
     appendLog(
       "approval  ",
       `The model requested: ${command}\n` +
-        "Enter 1 for once, 2 to allow this exact command later, or 3 to deny.",
+        "Press 1 for once, 2 to allow this exact command later, or 3 / Esc to deny.",
       COLORS.warning,
     );
     approvalText.content = formatShellApprovalPanel(command);
@@ -966,7 +972,7 @@ export async function runOpenTui(options: OpenTuiOptions): Promise<void> {
     updateActivity("waiting_for_approval  •  shell command", true);
     footer.content = " Approval: 1 once • 2 allow later • 3 deny • Esc deny ";
     footer.fg = COLORS.warning;
-    taskInput.placeholder = "Enter 1, 2, or 3";
+    taskInput.placeholder = "Press 1, 2, 3, or Esc";
 
     return new Promise<ShellApprovalDecision>((resolve) => {
       const onAbort = (): void => {
@@ -991,12 +997,13 @@ export async function runOpenTui(options: OpenTuiOptions): Promise<void> {
     renderer.setBackgroundColor(theme.background);
     app.backgroundColor = theme.background;
     header.backgroundColor = theme.background;
+    logo.source = logoSource(theme.name);
     logoFallback.color = theme.accent;
     statusText.fg = busy ? theme.warning : theme.success;
     activityBox.backgroundColor = theme.panel;
     activityText.fg = theme.muted;
     tipBox.backgroundColor = theme.panel;
-    tipText.fg = theme.muted;
+    tipText.fg = theme.text;
     approvalPanel.backgroundColor = theme.panel;
     approvalText.fg = theme.warning;
     transcript.viewport.backgroundColor = theme.background;
@@ -1623,6 +1630,7 @@ export async function runOpenTui(options: OpenTuiOptions): Promise<void> {
       const result = await runBrowserSetup({
         config: options.config,
         initialConfiguration: active.configuration,
+        theme: COLORS.name,
         signal: controller.signal,
       });
 
@@ -2164,11 +2172,23 @@ export async function runOpenTui(options: OpenTuiOptions): Promise<void> {
       return;
     }
 
-    if (key.name === "escape" && pendingShellApproval !== null) {
-      key.stopPropagation();
-      resolvePendingShellApproval("deny");
-      showToast("Shell command denied", COLORS.warning);
-      return;
+    if (pendingShellApproval !== null) {
+      const decision = resolveShellApprovalKey(key);
+
+      if (decision !== null) {
+        key.preventDefault();
+        key.stopPropagation();
+        resolvePendingShellApproval(decision);
+        showToast(
+          decision === "once"
+            ? "Shell command approved once"
+            : decision === "always"
+              ? "Shell command allowed for this session"
+              : "Shell command denied",
+          decision === "deny" ? COLORS.warning : COLORS.success,
+        );
+        return;
+      }
     }
 
     if (
