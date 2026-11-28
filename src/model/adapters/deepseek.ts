@@ -24,8 +24,9 @@ Use workspace-relative paths only.
 Use find_files, list_files, or search_files to locate relevant code, then read_file
 (with startLine/endLine for large files) before editing unfamiliar code.
 Use write_file to create or replace a complete file, and edit_file for one exact
-replacement in an existing file. Use delete_file only when the task requires
-removing a regular workspace file.
+replacement in an existing file. Use create_directory to create workspace folders,
+move_file to rename or relocate regular files, and delete_file only when the task
+requires removing a regular workspace file.
 Use git_status, git_diff, and git_log for read-only Git inspection instead of
 requesting shell commands.
 Use shell only for permitted inspection or test commands. Shell commands may
@@ -158,6 +159,50 @@ const DEEPSEEK_TOOLS = [
           },
         },
         required: ["path"],
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "create_directory",
+      description:
+        "Create a directory (and any missing parent directories) inside the current workspace.",
+      parameters: {
+        type: "object",
+        properties: {
+          path: {
+            type: "string",
+            description: "Workspace-relative directory path to create.",
+          },
+        },
+        required: ["path"],
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "move_file",
+      description:
+        "Move or rename one regular workspace file. Refuses to overwrite an existing destination unless overwrite is true.",
+      parameters: {
+        type: "object",
+        properties: {
+          from: {
+            type: "string",
+            description: "Workspace-relative path of the existing regular file.",
+          },
+          to: {
+            type: "string",
+            description: "Workspace-relative destination path inside an existing directory.",
+          },
+          overwrite: {
+            type: "boolean",
+            description: "Optional. Defaults to false; set true to replace an existing destination file.",
+          },
+        },
+        required: ["from", "to"],
       },
     },
   },

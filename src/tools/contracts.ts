@@ -32,6 +32,16 @@ export type ToolCall =
       path: string;
     }
   | {
+      type: "create_directory";
+      path: string;
+    }
+  | {
+      type: "move_file";
+      from: string;
+      to: string;
+      overwrite?: boolean;
+    }
+  | {
       type: "list_files";
       path?: string;
     }
@@ -86,9 +96,11 @@ export type ToolError = {
     | "FILE_WRITE_FAILED"
     | "FILE_EDIT_FAILED"
     | "FILE_DELETE_FAILED"
+    | "FILE_MOVE_FAILED"
     | "FILE_NOT_REGULAR"
     | "FILE_TOO_LARGE"
     | "DIRECTORY_READ_FAILED"
+    | "DIRECTORY_CREATE_FAILED"
     | "SEARCH_FAILED"
     | "COMMAND_FAILED"
     | "SPAWN_FAILED"
@@ -104,7 +116,8 @@ export type ToolError = {
     | "WEB_FETCH_URL_INVALID"
     | "PATH_OUTSIDE_WORKSPACE"
     | "PATH_BLOCKED"
-    | "PATH_NOT_FOUND";
+    | "PATH_NOT_FOUND"
+    | "PATH_ALREADY_EXISTS";
   message: string;
   details?: unknown;
 };
@@ -290,6 +303,69 @@ export function validateToolCall(input: unknown): ValidationResult {
         call: {
           type: "delete_file",
           path: input.path,
+        },
+      };
+    }
+
+    case "create_directory": {
+      if (typeof input.path !== "string") {
+        return invalidToolCall("create_directory.path must be a string");
+      }
+
+      if (
+        input.path.trim().length === 0 ||
+        input.path.length > MAX_ARGUMENT_CHARS ||
+        input.path.includes("\0")
+      ) {
+        return invalidToolCall("create_directory.path must be a valid non-empty path");
+      }
+
+      return {
+        ok: true,
+        call: {
+          type: "create_directory",
+          path: input.path,
+        },
+      };
+    }
+
+    case "move_file": {
+      if (typeof input.from !== "string" || typeof input.to !== "string") {
+        return invalidToolCall("move_file requires string from and to paths");
+      }
+
+      if (
+        input.from.trim().length === 0 ||
+        input.from.length > MAX_ARGUMENT_CHARS ||
+        input.from.includes("\0")
+      ) {
+        return invalidToolCall("move_file.from must be a valid non-empty path");
+      }
+
+      if (
+        input.to.trim().length === 0 ||
+        input.to.length > MAX_ARGUMENT_CHARS ||
+        input.to.includes("\0")
+      ) {
+        return invalidToolCall("move_file.to must be a valid non-empty path");
+      }
+
+      if (
+        input.overwrite !== undefined &&
+        typeof input.overwrite !== "boolean"
+      ) {
+        return invalidToolCall("move_file.overwrite must be a boolean when provided");
+      }
+
+      return {
+        ok: true,
+        call: {
+          type: "move_file",
+          from: input.from,
+          to: input.to,
+          ...(input.overwrite === undefined
+            ? {}
+            : { overwrite: input.overwrite }),
         },
       };
     }
