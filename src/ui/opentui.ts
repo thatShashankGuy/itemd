@@ -203,6 +203,7 @@ export type OpenTuiOptions = {
   resumeSessionId?: string;
   sessionDbPath?: string;
   shellMode?: ShellExecutionMode;
+  debug?: boolean;
   workspaceRoot: string;
   config: ConfigurationOptions;
   editor?: Pick<EditorComposerOptions, "env" | "tempDirectory" | "execute">;
@@ -2060,6 +2061,7 @@ export async function runOpenTui(options: OpenTuiOptions): Promise<void> {
         ...(runController === null
           ? {}
           : { signal: runController.signal }),
+        ...(options.debug === true ? { debug: true } : {}),
         tools: {
           shellMode: options.shellMode ?? "ask",
           shellApproval,

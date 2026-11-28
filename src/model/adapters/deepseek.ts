@@ -13,6 +13,7 @@ import type {
 
 const MODEL_TIMEOUT_MS = 60_000;
 const MAX_MODEL_ERROR_CHARS = 4_000;
+const MAX_DEBUG_STREAM_CHUNKS = 500;
 const ENDPOINT = "https://api.deepseek.com/chat/completions";
 
 const SYSTEM_PROMPT = `
@@ -483,6 +484,27 @@ function redactSecret(text: string, secret: string): string {
   return secret.length === 0 ? text : text.split(secret).join("[REDACTED]");
 }
 
+function redactValue(value: unknown, secret: string): unknown {
+  if (typeof value === "string") {
+    return redactSecret(value, secret);
+  }
+
+  if (Array.isArray(value)) {
+    return value.map((item) => redactValue(item, secret));
+  }
+
+  if (isRecord(value)) {
+    return Object.fromEntries(
+      Object.entries(value).map(([key, entry]) => [
+        key,
+        redactValue(entry, secret),
+      ]),
+    );
+  }
+
+  return value;
+}
+
 function requestBody(
   history: readonly ModelMessage[],
   model: string,
@@ -606,6 +628,7 @@ function streamFailure(
 async function* parseDeepSeekStream(
   response: Response,
   apiKey: string,
+  debug = false,
 ): AsyncGenerator<ModelStreamEvent> {
   if (response.body === null) {
     yield streamFailure("DeepSeek streaming response had no body");
@@ -621,6 +644,8 @@ async function* parseDeepSeekStream(
   let finishReason: string | undefined;
   let streamError: ModelStreamEvent | undefined;
   const toolCalls = new Map<number, StreamToolCall>();
+  const rawChunks: unknown[] = [];
+  let omittedChunks = 0;
 
   const consumeLine = function* (line: string): Generator<ModelStreamEvent> {
     if (!line.startsWith("data:")) {
@@ -644,6 +669,14 @@ async function* parseDeepSeekStream(
         )}`,
       );
       return;
+    }
+
+    if (debug) {
+      if (rawChunks.length < MAX_DEBUG_STREAM_CHUNKS) {
+        rawChunks.push(redactValue(parsed, apiKey));
+      } else {
+        omittedChunks += 1;
+      }
     }
 
     const delta = parseStreamDelta(parsed);
@@ -733,7 +766,20 @@ async function* parseDeepSeekStream(
   });
 
   if (result.ok) {
-    yield { type: "completed", result };
+    const rawResponse = debug
+      ? {
+          stream: true,
+          chunks: rawChunks,
+          ...(omittedChunks > 0 ? { truncated: true, omittedChunks } : {}),
+        }
+      : undefined;
+    yield {
+      type: "completed",
+      result: {
+        ...result,
+        ...(rawResponse === undefined ? {} : { rawResponse }),
+      },
+    };
   } else {
     yield { type: "failed", error: result.error };
   }
@@ -819,7 +865,16 @@ export function createDeepSeekAdapter(
           };
         }
 
-        return parseModelResponse(responseBody);
+        const parsed = parseModelResponse(responseBody);
+
+        if (callOptions?.debug === true) {
+          return {
+            ...parsed,
+            rawResponse: redactValue(responseBody, options.apiKey),
+          };
+        }
+
+        return parsed;
       } catch (error: unknown) {
         const message =
           error instanceof Error && error.name === "AbortError"
@@ -886,7 +941,11 @@ export function createDeepSeekAdapter(
           return;
         }
 
-        yield* parseDeepSeekStream(response, options.apiKey);
+        yield* parseDeepSeekStream(
+          response,
+          options.apiKey,
+          callOptions?.debug === true,
+        );
       } catch (error: unknown) {
         const message =
           error instanceof Error && error.name === "AbortError"

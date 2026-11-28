@@ -171,4 +171,59 @@ describe("DeepSeek model streaming adapter", () => {
       { type: "failed", error: { code: "INVALID_MODEL_RESPONSE" } },
     ]);
   });
+
+  test("records redacted raw SSE chunks only when debug mode is enabled", async () => {
+    const makeAdapter = () =>
+      createDeepSeekAdapter({
+        apiKey: "test-secret",
+        model: "deepseek-flash",
+        effort: "high",
+        fetchImplementation: streamFetch([
+          eventData({
+            id: "chunk-1",
+            choices: [{ delta: { role: "assistant", content: "Hi " } }],
+          }),
+          eventData({
+            id: "chunk-2",
+            choices: [{ delta: { content: "test-secret" }, finish_reason: "stop" }],
+          }),
+          "data: [DONE]\n\n",
+        ]),
+      });
+
+    const normalEvents = await collect(
+      makeAdapter().stream!([{ role: "user", content: "hi" }], undefined, {
+        interactionMode: "agent",
+      }),
+    );
+    const normalCompleted = normalEvents.at(-1);
+    expect(normalCompleted?.type).toBe("completed");
+    if (normalCompleted?.type === "completed") {
+      expect(normalCompleted.result.rawResponse).toBeUndefined();
+    }
+
+    const debugEvents = await collect(
+      makeAdapter().stream!([{ role: "user", content: "hi" }], undefined, {
+        interactionMode: "agent",
+        debug: true,
+      }),
+    );
+    const debugCompleted = debugEvents.at(-1);
+    expect(debugCompleted?.type).toBe("completed");
+    if (debugCompleted?.type === "completed") {
+      expect(debugCompleted.result.rawResponse).toMatchObject({
+        stream: true,
+        chunks: [
+          { id: "chunk-1" },
+          {
+            id: "chunk-2",
+            choices: [{ delta: { content: "[REDACTED]" }, finish_reason: "stop" }],
+          },
+        ],
+      });
+      expect(JSON.stringify(debugCompleted.result.rawResponse)).not.toContain(
+        "test-secret",
+      );
+    }
+  });
 });

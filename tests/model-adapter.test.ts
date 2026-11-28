@@ -307,6 +307,76 @@ describe("DeepSeek adapter requests", () => {
     });
     expect(JSON.stringify(callResult)).not.toContain("test-secret");
   });
+
+  test("includes redacted rawResponse only when debug mode is enabled", async () => {
+    const rawPayload = {
+      id: "chatcmpl-123",
+      object: "chat.completion",
+      choices: [
+        {
+          index: 0,
+          finish_reason: "stop",
+          message: {
+            role: "assistant",
+            content: "DONE: echoed test-secret safely",
+          },
+        },
+      ],
+      usage: { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 },
+    };
+    const result = createDeepSeek("high", responseFetch(rawPayload));
+
+    expect(result.ok).toBe(true);
+
+    if (!result.ok) {
+      return;
+    }
+
+    const normal = await result.adapter.call(
+      [{ role: "user", content: "task" }],
+      undefined,
+      { interactionMode: "agent" },
+    );
+    expect(normal.ok).toBe(true);
+    expect(normal.rawResponse).toBeUndefined();
+
+    const debugged = await result.adapter.call(
+      [{ role: "user", content: "task" }],
+      undefined,
+      { interactionMode: "agent", debug: true },
+    );
+    expect(debugged.ok).toBe(true);
+    expect(debugged.rawResponse).toMatchObject({
+      id: "chatcmpl-123",
+      usage: { total_tokens: 15 },
+    });
+    expect(JSON.stringify(debugged.rawResponse)).not.toContain("test-secret");
+    expect(JSON.stringify(debugged.rawResponse)).toContain("[REDACTED]");
+  });
+
+  test("attaches redacted rawResponse on malformed provider payloads in debug mode", async () => {
+    const result = createDeepSeek(
+      "high",
+      responseFetch({ choices: [], debug_note: "leaked test-secret" }),
+    );
+
+    expect(result.ok).toBe(true);
+
+    if (!result.ok) {
+      return;
+    }
+
+    const debugged = await result.adapter.call(
+      [{ role: "user", content: "task" }],
+      undefined,
+      { interactionMode: "agent", debug: true },
+    );
+    expect(debugged).toMatchObject({
+      ok: false,
+      error: { code: "INVALID_MODEL_RESPONSE" },
+      rawResponse: { choices: [], debug_note: "leaked [REDACTED]" },
+    });
+  });
 });
 
 describe("provider-neutral runner", () => {
@@ -387,5 +457,61 @@ describe("provider-neutral runner", () => {
     expect(events).toEqual([
       { type: "reasoning", step: 1, text: "I checked the task." },
     ]);
+  });
+
+  test("forwards debug flag to the adapter and records rawResponse in traces only when enabled", async () => {
+    const temporaryWorkspace = await mkdtemp(
+      join(tmpdir(), "itemd-debug-trace-test-"),
+    );
+    temporaryDirectories.push(temporaryWorkspace);
+    const workspace = await realpath(temporaryWorkspace);
+    const seenDebugFlags: Array<boolean | undefined> = [];
+    const adapter: ModelAdapter = {
+      metadata: {
+        provider: "deepseek",
+        model: "deepseek-flash",
+        effort: "high",
+      },
+      async call(_history, _signal, options) {
+        seenDebugFlags.push(options?.debug);
+        return {
+          ok: true,
+          message: { role: "assistant", content: "DONE: complete" },
+          action: { type: "final", text: "DONE: complete" },
+          ...(options?.debug === true
+            ? { rawResponse: { id: "chatcmpl-debug", choices: [] } }
+            : {}),
+        };
+      },
+    };
+
+    const normalRun = await runAgent("task", adapter, workspace);
+    const debugRun = await runAgent("task", adapter, workspace, { debug: true });
+
+    expect(seenDebugFlags).toEqual([undefined, true]);
+
+    const normalTrace = await readFile(
+      join(workspace, normalRun.tracePath),
+      "utf8",
+    );
+    expect(normalTrace).not.toContain("rawResponse");
+    expect(normalTrace).not.toContain('"debug":true');
+
+    const debugTrace = await readFile(
+      join(workspace, debugRun.tracePath),
+      "utf8",
+    );
+    const debugEvents = debugTrace
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line) as Record<string, unknown>);
+    expect(debugEvents[0]).toMatchObject({ type: "run_start", debug: true });
+    expect(debugEvents[1]).toMatchObject({
+      type: "model_call",
+      result: {
+        ok: true,
+        rawResponse: { id: "chatcmpl-debug", choices: [] },
+      },
+    });
   });
 });

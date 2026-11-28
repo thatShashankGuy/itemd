@@ -13,6 +13,7 @@ export type InteractionMode = "direct" | "agent";
 
 export type ModelCallOptions = {
   interactionMode: InteractionMode;
+  debug?: boolean;
 };
 
 export type ModelMessage =
@@ -50,8 +51,13 @@ export type ModelCallResult =
       ok: true;
       action: ModelAction;
       message: Extract<ModelMessage, { role: "assistant" }>;
+      rawResponse?: unknown;
     }
-  | { ok: false; error: ModelError };
+  | {
+      ok: false;
+      error: ModelError;
+      rawResponse?: unknown;
+    };
 
 export type ModelStreamEvent =
   | { type: "text_delta"; text: string }
