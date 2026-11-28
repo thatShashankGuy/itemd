@@ -5,12 +5,16 @@ const MAX_TOOL_ARGUMENTS = 100;
 const MAX_ARGUMENT_CHARS = 4_096;
 const MAX_EDIT_TEXT_CHARS = 200_000;
 const MAX_SEARCH_QUERY_CHARS = 500;
+const MAX_GLOB_PATTERN_CHARS = 200;
+export const MAX_FIND_DEPTH = 20;
 export const MAX_GIT_LOG_LIMIT = 50;
 
 export type ToolCall =
   | {
       type: "read_file";
       path: string;
+      startLine?: number;
+      endLine?: number;
     }
   | {
       type: "write_file";
@@ -32,9 +36,18 @@ export type ToolCall =
       path?: string;
     }
   | {
+      type: "find_files";
+      pattern?: string;
+      path?: string;
+      maxDepth?: number;
+    }
+  | {
       type: "search_files";
       query: string;
       path?: string;
+      caseSensitive?: boolean;
+      regex?: boolean;
+      glob?: string;
     }
   | {
       type: "git_status";
@@ -156,11 +169,47 @@ export function validateToolCall(input: unknown): ValidationResult {
         return invalidToolCall("read_file.path must not be empty");
       }
 
+      if (
+        input.startLine !== undefined &&
+        (typeof input.startLine !== "number" ||
+          !Number.isInteger(input.startLine) ||
+          input.startLine < 1)
+      ) {
+        return invalidToolCall(
+          "read_file.startLine must be a positive integer when provided",
+        );
+      }
+
+      if (
+        input.endLine !== undefined &&
+        (typeof input.endLine !== "number" ||
+          !Number.isInteger(input.endLine) ||
+          input.endLine < 1)
+      ) {
+        return invalidToolCall(
+          "read_file.endLine must be a positive integer when provided",
+        );
+      }
+
+      if (
+        typeof input.startLine === "number" &&
+        typeof input.endLine === "number" &&
+        input.endLine < input.startLine
+      ) {
+        return invalidToolCall(
+          "read_file.endLine must be greater than or equal to startLine",
+        );
+      }
+
       return {
         ok: true,
         call: {
           type: "read_file",
           path: input.path,
+          ...(input.startLine === undefined
+            ? {}
+            : { startLine: input.startLine }),
+          ...(input.endLine === undefined ? {} : { endLine: input.endLine }),
         },
       };
     }
@@ -263,6 +312,55 @@ export function validateToolCall(input: unknown): ValidationResult {
       };
     }
 
+    case "find_files": {
+      if (input.pattern !== undefined && typeof input.pattern !== "string") {
+        return invalidToolCall(
+          "find_files.pattern must be a string when provided",
+        );
+      }
+
+      if (
+        typeof input.pattern === "string" &&
+        (input.pattern.trim().length === 0 ||
+          input.pattern.length > MAX_GLOB_PATTERN_CHARS ||
+          input.pattern.includes("\0"))
+      ) {
+        return invalidToolCall(
+          `find_files.pattern must be between 1 and ${MAX_GLOB_PATTERN_CHARS} characters`,
+        );
+      }
+
+      if (input.path !== undefined && typeof input.path !== "string") {
+        return invalidToolCall("find_files.path must be a string when provided");
+      }
+
+      if (typeof input.path === "string" && input.path.trim().length === 0) {
+        return invalidToolCall("find_files.path must not be empty");
+      }
+
+      if (
+        input.maxDepth !== undefined &&
+        (typeof input.maxDepth !== "number" ||
+          !Number.isInteger(input.maxDepth) ||
+          input.maxDepth < 0 ||
+          input.maxDepth > MAX_FIND_DEPTH)
+      ) {
+        return invalidToolCall(
+          `find_files.maxDepth must be an integer between 0 and ${MAX_FIND_DEPTH}`,
+        );
+      }
+
+      return {
+        ok: true,
+        call: {
+          type: "find_files",
+          ...(input.pattern === undefined ? {} : { pattern: input.pattern }),
+          ...(input.path === undefined ? {} : { path: input.path }),
+          ...(input.maxDepth === undefined ? {} : { maxDepth: input.maxDepth }),
+        },
+      };
+    }
+
     case "search_files": {
       if (typeof input.query !== "string") {
         return invalidToolCall("search_files.query must be a string");
@@ -285,12 +383,57 @@ export function validateToolCall(input: unknown): ValidationResult {
         return invalidToolCall("search_files.path must not be empty");
       }
 
+      if (
+        input.caseSensitive !== undefined &&
+        typeof input.caseSensitive !== "boolean"
+      ) {
+        return invalidToolCall(
+          "search_files.caseSensitive must be a boolean when provided",
+        );
+      }
+
+      if (input.regex !== undefined && typeof input.regex !== "boolean") {
+        return invalidToolCall(
+          "search_files.regex must be a boolean when provided",
+        );
+      }
+
+      if (input.regex === true) {
+        try {
+          new RegExp(input.query, input.caseSensitive === false ? "i" : "");
+        } catch {
+          return invalidToolCall(
+            "search_files.query is not a valid regular expression",
+          );
+        }
+      }
+
+      if (input.glob !== undefined && typeof input.glob !== "string") {
+        return invalidToolCall("search_files.glob must be a string when provided");
+      }
+
+      if (
+        typeof input.glob === "string" &&
+        (input.glob.trim().length === 0 ||
+          input.glob.length > MAX_GLOB_PATTERN_CHARS ||
+          input.glob.includes("\0"))
+      ) {
+        return invalidToolCall(
+          `search_files.glob must be between 1 and ${MAX_GLOB_PATTERN_CHARS} characters`,
+        );
+      }
+
       return {
         ok: true,
         call: {
           type: "search_files",
           query: input.query,
           ...(input.path === undefined ? {} : { path: input.path }),
+          ...(input.caseSensitive === undefined
+            ? {}
+            : { caseSensitive: input.caseSensitive }),
+          ...(input.regex === undefined ? {} : { regex: input.regex }),
+          ...(input.glob === undefined ? {} : { glob: input.glob }),
         },
       };
     }

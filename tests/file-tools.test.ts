@@ -10,6 +10,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, test } from "vitest";
+import { validateToolCall } from "../src/tools/contracts.ts";
 import { executeTool } from "../src/tools/dispatcher.ts";
 
 const temporaryDirectories: string[] = [];
@@ -179,6 +180,236 @@ describe("workspace file tools", () => {
         error: { code: "PATH_OUTSIDE_WORKSPACE" },
       });
     }
+  });
+
+  test("reads targeted line ranges with metadata while preserving full-file string output", async () => {
+    const workspace = await createWorkspace();
+    const lines = Array.from({ length: 6 }, (_, index) => `line-${index + 1}`);
+    await writeFile(join(workspace, "notes.txt"), `${lines.join("\n")}\n`, "utf8");
+
+    await expect(
+      executeTool({ type: "read_file", path: "notes.txt" }, workspace),
+    ).resolves.toEqual({
+      ok: true,
+      output: `${lines.join("\n")}\n`,
+    });
+
+    await expect(
+      executeTool(
+        { type: "read_file", path: "notes.txt", startLine: 2, endLine: 4 },
+        workspace,
+      ),
+    ).resolves.toEqual({
+      ok: true,
+      output: {
+        path: "notes.txt",
+        startLine: 2,
+        endLine: 4,
+        totalLines: 6,
+        content: "line-2\nline-3\nline-4",
+        truncated: false,
+      },
+    });
+
+    await expect(
+      executeTool(
+        { type: "read_file", path: "notes.txt", startLine: 5, endLine: 20 },
+        workspace,
+      ),
+    ).resolves.toEqual({
+      ok: true,
+      output: {
+        path: "notes.txt",
+        startLine: 5,
+        endLine: 6,
+        totalLines: 6,
+        content: "line-5\nline-6",
+        truncated: false,
+      },
+    });
+
+    await expect(
+      executeTool(
+        { type: "read_file", path: "notes.txt", startLine: 10 },
+        workspace,
+      ),
+    ).resolves.toEqual({
+      ok: true,
+      output: {
+        path: "notes.txt",
+        startLine: 10,
+        endLine: 9,
+        totalLines: 6,
+        content: "",
+        truncated: false,
+      },
+    });
+
+    const bigLines = Array.from({ length: 520 }, (_, index) => `row-${index + 1}`);
+    await writeFile(join(workspace, "big.txt"), `${bigLines.join("\n")}\n`, "utf8");
+    const capped = await executeTool(
+      { type: "read_file", path: "big.txt", startLine: 1, endLine: 520 },
+      workspace,
+    );
+    expect(capped).toMatchObject({
+      ok: true,
+      output: {
+        startLine: 1,
+        endLine: 500,
+        totalLines: 520,
+        truncated: true,
+      },
+    });
+
+    expect(
+      validateToolCall({ type: "read_file", path: "notes.txt", startLine: 0 }),
+    ).toMatchObject({ ok: false, error: { code: "INVALID_TOOL_CALL" } });
+    expect(
+      validateToolCall({
+        type: "read_file",
+        path: "notes.txt",
+        startLine: 5,
+        endLine: 3,
+      }),
+    ).toMatchObject({ ok: false, error: { code: "INVALID_TOOL_CALL" } });
+  });
+
+  test("finds files recursively with glob matching, maxDepth, node_modules skipping, and symlink confinement", async () => {
+    const workspace = await createWorkspace();
+    const outside = await createWorkspace();
+    await mkdir(join(workspace, "src", "nested"), { recursive: true });
+    await mkdir(join(workspace, "node_modules", "pkg"), { recursive: true });
+    await writeFile(join(workspace, "README.md"), "# docs\n", "utf8");
+    await writeFile(join(workspace, "src", "app.ts"), "export const a = 1;\n", "utf8");
+    await writeFile(
+      join(workspace, "src", "nested", "util.test.ts"),
+      "export const b = 2;\n",
+      "utf8",
+    );
+    await writeFile(
+      join(workspace, "node_modules", "pkg", "index.ts"),
+      "export const ignored = true;\n",
+      "utf8",
+    );
+    await writeFile(join(workspace, ".env"), "SECRET=1\n", "utf8");
+    await writeFile(join(outside, "escape.ts"), "export const escape = 1;\n", "utf8");
+
+    if (process.platform !== "win32") {
+      await symlink(
+        join(outside, "escape.ts"),
+        join(workspace, "src", "escape.ts"),
+      );
+    }
+
+    await expect(
+      executeTool({ type: "find_files", pattern: "*.ts" }, workspace),
+    ).resolves.toEqual({
+      ok: true,
+      output: {
+        path: ".",
+        pattern: "*.ts",
+        entries: ["src/app.ts", "src/nested/util.test.ts"],
+        truncated: false,
+      },
+    });
+
+    await expect(
+      executeTool(
+        { type: "find_files", pattern: "src/**/*.test.ts" },
+        workspace,
+      ),
+    ).resolves.toEqual({
+      ok: true,
+      output: {
+        path: ".",
+        pattern: "src/**/*.test.ts",
+        entries: ["src/nested/util.test.ts"],
+        truncated: false,
+      },
+    });
+
+    await expect(
+      executeTool({ type: "find_files", maxDepth: 1 }, workspace),
+    ).resolves.toEqual({
+      ok: true,
+      output: {
+        path: ".",
+        entries: ["README.md", "src/app.ts"],
+        truncated: false,
+      },
+    });
+
+    expect(
+      validateToolCall({ type: "find_files", maxDepth: -1 }),
+    ).toMatchObject({ ok: false, error: { code: "INVALID_TOOL_CALL" } });
+  });
+
+  test("searches files with caseSensitive, regex, glob filters, and skips node_modules", async () => {
+    const workspace = await createWorkspace();
+    await mkdir(join(workspace, "src"), { recursive: true });
+    await mkdir(join(workspace, "node_modules", "dep"), { recursive: true });
+    await writeFile(
+      join(workspace, "src", "alpha.ts"),
+      "export const Answer = 42;\nexport const other = 7;\n",
+      "utf8",
+    );
+    await writeFile(
+      join(workspace, "README.md"),
+      "The answer is 42.\n",
+      "utf8",
+    );
+    await writeFile(
+      join(workspace, "node_modules", "dep", "index.ts"),
+      "export const Answer = 42;\n",
+      "utf8",
+    );
+
+    await expect(
+      executeTool(
+        { type: "search_files", query: "answer", caseSensitive: false },
+        workspace,
+      ),
+    ).resolves.toEqual({
+      ok: true,
+      output: {
+        query: "answer",
+        matches: [
+          { path: "README.md", line: 1, text: "The answer is 42." },
+          { path: "src/alpha.ts", line: 1, text: "export const Answer = 42;" },
+        ],
+        truncated: false,
+      },
+    });
+
+    await expect(
+      executeTool(
+        {
+          type: "search_files",
+          query: "const\\s+\\w+\\s*=\\s*\\d+",
+          regex: true,
+          glob: "*.ts",
+        },
+        workspace,
+      ),
+    ).resolves.toEqual({
+      ok: true,
+      output: {
+        query: "const\\s+\\w+\\s*=\\s*\\d+",
+        matches: [
+          { path: "src/alpha.ts", line: 1, text: "export const Answer = 42;" },
+          { path: "src/alpha.ts", line: 2, text: "export const other = 7;" },
+        ],
+        truncated: false,
+      },
+    });
+
+    expect(
+      validateToolCall({
+        type: "search_files",
+        query: "[unterminated",
+        regex: true,
+      }),
+    ).toMatchObject({ ok: false, error: { code: "INVALID_TOOL_CALL" } });
   });
 });
 

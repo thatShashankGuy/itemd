@@ -310,12 +310,13 @@ The original task remains in history for the whole run. DeepSeek tool-call IDs a
 
 | Tool | Purpose |
 | --- | --- |
-| `read_file` | Read one UTF-8 workspace file |
+| `read_file` | Read one UTF-8 workspace file (full file or targeted `startLine`/`endLine` range) |
 | `write_file` | Create a file or replace an existing regular file with complete UTF-8 content |
 | `edit_file` | Replace one exact, unique text occurrence in an existing file |
 | `delete_file` | Delete one existing regular workspace file |
 | `list_files` | List immediate files and directories in a workspace directory |
-| `search_files` | Search workspace text files for a literal string with paths and line numbers |
+| `find_files` | Recursively find workspace files matching an optional glob pattern (skipping `node_modules`) |
+| `search_files` | Search workspace text files (literal or regex, optional `caseSensitive` and `glob`, skipping `node_modules`) |
 | `git_status` | Inspect the current Git branch plus staged, unstaged, and untracked files (read-only, no shell approval) |
 | `git_diff` | Inspect a bounded read-only Git diff for unstaged or staged changes, optionally scoped to a path |
 | `git_log` | Inspect recent Git commits (1–50), optionally filtered to a workspace path |
