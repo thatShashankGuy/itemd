@@ -6,9 +6,12 @@ import {
 } from "../agent/runner.ts";
 import type { AgentRuntimeEvent } from "../agent/events.ts";
 import {
+  areTipsEnabled,
+  readConfiguration,
+  resolveConfiguration,
+  writeConfiguration,
   type ConfigurationOptions,
   type ItemDConfiguration,
-  resolveConfiguration,
 } from "../config/configuration.ts";
 import type { ModelAdapter } from "../model/adapter.ts";
 import { PROVIDER_CATALOG } from "../model/catalog.ts";
@@ -145,6 +148,10 @@ function printActiveConfiguration(
   writeLine(
     io,
     `  web search: ${configuration.webSearch?.enabled ? "enabled" : "disabled"}`,
+  );
+  writeLine(
+    io,
+    `  tips: ${areTipsEnabled(configuration) ? "enabled" : "disabled"}`,
   );
 }
 
@@ -492,6 +499,69 @@ export async function runTui(
             io,
             `Replay reasoning ${streamReasoning ? "enabled" : "disabled"}.`,
           );
+        }
+
+        writeLine(io);
+        continue;
+      }
+
+      if (command === "/tips") {
+        const requested = words[1]?.toLowerCase();
+
+        if (
+          words.length > 2 ||
+          (requested !== undefined &&
+            requested !== "on" &&
+            requested !== "off")
+        ) {
+          writeLine(io, "Usage: /tips [on|off]");
+          writeLine(io);
+          continue;
+        }
+
+        const nextEnabled: boolean = requested === undefined
+          ? !areTipsEnabled(active.configuration)
+          : requested === "on";
+        const storedResult = await readConfiguration(configOptions);
+
+        if (!storedResult.ok) {
+          writeLine(io, `[configuration error] ${storedResult.error.message}`);
+        } else if (storedResult.configuration === null) {
+          active = {
+            ...active,
+            configuration: {
+              ...active.configuration,
+              tips: nextEnabled,
+            },
+          };
+          writeLine(
+            io,
+            `Contextual tips ${nextEnabled ? "enabled" : "disabled"} for this session.`,
+          );
+        } else {
+          const writeResult = await writeConfiguration(
+            {
+              ...storedResult.configuration,
+              tips: nextEnabled,
+            },
+            configOptions,
+          );
+
+          if (!writeResult.ok) {
+            writeLine(io, `[configuration error] ${writeResult.error.message}`);
+          } else {
+            const replacement = await resolveActiveConfiguration(
+              io,
+              configOptions,
+            );
+            if (replacement !== null) {
+              active = replacement;
+            }
+            writeLine(
+              io,
+              `Contextual tips ${areTipsEnabled(active.configuration) ? "enabled" : "disabled"}.`,
+            );
+          }
         }
 
         writeLine(io);

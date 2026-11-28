@@ -9,6 +9,7 @@ import {
 } from "../agent/runner.ts";
 import type { AgentRuntimeEvent } from "../agent/events.ts";
 import {
+  areTipsEnabled,
   readConfiguration,
   resolveConfiguration,
   writeConfiguration,
@@ -24,6 +25,11 @@ import { getErrorMessage, isRecord } from "../shared/runtime.ts";
 import { listTraces, replayTrace, type ReplayResult } from "../telemetry/trace.ts";
 import { executePrefixedShellCommand, formatShellResult } from "./shell.ts";
 import { formatTuiCommandHelp } from "./commands.ts";
+import {
+  DEFAULT_TIP_INITIAL_DELAY_MS,
+  DEFAULT_TIP_ROTATION_INTERVAL_MS,
+  getEligibleTips,
+} from "./tips.ts";
 import type { SearchProvider } from "../web/provider.ts";
 import { createSerperSearchProvider } from "../web/provider.ts";
 import { SessionService, type SessionContext } from "../session/service.ts";
@@ -63,6 +69,7 @@ type WebState = {
   model: string;
   effort: string;
   webSearch: boolean;
+  tips: boolean;
   workspace: string;
   busy: boolean;
 };
@@ -189,6 +196,7 @@ function configurationState(
     model: active.configuration.model,
     effort: active.configuration.effort,
     webSearch: active.configuration.webSearch?.enabled === true,
+    tips: areTipsEnabled(active.configuration),
     workspace: basename(workspaceRoot),
     busy,
   };
@@ -230,6 +238,7 @@ function pageHtml(token: string): string {
     .entry.error .label { color: var(--error); }
     .entry.reasoning { color: var(--muted); }
     .activity { min-height: 1.8rem; padding: .35rem 1rem; color: var(--muted); background: var(--panel); }
+    .tip { padding: .3rem 1rem; color: var(--muted); background: var(--panel); font-size: .92em; border-top: 1px solid rgb(139 148 158 / .2); }
     .approval { padding: .75rem 1rem; color: var(--warning); background: var(--panel); white-space: pre-wrap; }
     .composer { min-height: 20vh; display: grid; grid-template-columns: minmax(0, 1fr) auto; grid-template-rows: auto minmax(0, 1fr); gap: .5rem; padding: .6rem .75rem; background: var(--panel); }
     .composer textarea, select { width: 100%; min-width: 0; border: 0; border-radius: 4px; padding: .55rem; color: var(--text); background: var(--bg); outline: 0; }
@@ -273,6 +282,7 @@ function pageHtml(token: string): string {
     </section>
     <div class="controls">
       <div class="activity" x-show="activity" x-text="activity" x-cloak></div>
+      <div class="tip" role="status" aria-live="off" x-show="visibleTip" x-text="visibleTip" x-cloak></div>
       <div class="approval" x-show="approval" x-text="approval" x-cloak></div>
       <div class="picker-list" x-show="pickerItems.length > 0" x-cloak>
         <div class="label" x-text="pickerTitle"></div>
@@ -307,10 +317,12 @@ function pageHtml(token: string): string {
       <template x-for="item in efforts" :key="item.id"><option :value="item.id" x-text="item.displayName"></option></template>
     </select>
     <div class="value" style="margin-top:.8rem">Web search: <span x-text="state.webSearch ? 'enabled' : 'disabled'"></span></div>
+    <div class="value" style="margin-top:.5rem">Contextual tips: <span x-text="state.tips ? 'enabled' : 'disabled'"></span></div>
     <div class="modal-actions">
       <button class="primary" type="button" @click="saveConfig()">Save</button>
       <button type="button" @click="openSetup()">Open key setup</button>
       <button type="button" @click="reloadConfig()">Reload</button>
+      <button type="button" @click="toggleTips()" x-text="state.tips ? 'Disable tips' : 'Enable tips'"></button>
       <button type="button" @click="toggleTheme()">Toggle theme</button>
       <button type="button" @click="configOpen = false">Close</button>
     </div>
@@ -336,10 +348,59 @@ window.itemdApp = () => ({
     { usage: '/clear', description: 'Clear the transcript', requiresArgument: false },
     { usage: '/new', description: 'Start a new session', requiresArgument: false },
     { usage: '/theme', description: 'Switch light or dark theme', requiresArgument: false },
+    { usage: '/tips', description: 'Toggle contextual tips while working', requiresArgument: false },
     { usage: '/exit', description: 'Exit itemD', requiresArgument: false },
   ],
   entries: [], showingReasoning: false, configOpen: false, models: [], efforts: [], model: '', effort: '',
-  state: { provider: '', model: '', effort: '', webSearch: false, workspace: '', busy: false }, timer: null,
+  tipCatalog: [], tipTiming: { initialDelayMs: ${DEFAULT_TIP_INITIAL_DELAY_MS}, rotationIntervalMs: ${DEFAULT_TIP_ROTATION_INTERVAL_MS} }, activeTip: null, shownTipIds: [], lastTipId: null, tipCursor: 0, tipTimer: null, tipSuppressedByError: false,
+  state: { provider: '', model: '', effort: '', webSearch: false, tips: true, workspace: '', busy: false }, timer: null,
+  get visibleTip() {
+    if (!this.state.tips || !this.busy || this.approval || this.tipSuppressedByError || this.configOpen || this.pickerItems.length > 0 || this.filteredCommands.length > 0 || !this.activeTip) return '';
+    return 'Tip: ' + this.activeTip.text;
+  },
+  clearTip() {
+    if (this.tipTimer !== null) { clearTimeout(this.tipTimer); this.tipTimer = null; }
+    this.activeTip = null;
+  },
+  resetTipSession() {
+    this.clearTip();
+    this.shownTipIds = [];
+    this.lastTipId = null;
+    this.tipCursor = 0;
+  },
+  pickNextTip() {
+    if (!this.state.tips || !this.busy || !Array.isArray(this.tipCatalog) || this.tipCatalog.length === 0) { this.activeTip = null; return; }
+    if (this.approval || this.tipSuppressedByError || this.configOpen || this.pickerItems.length > 0 || this.filteredCommands.length > 0) return;
+    let unseen = this.tipCatalog.filter((tip) => !this.shownTipIds.includes(tip.id));
+    if (unseen.length === 0) { this.shownTipIds = []; unseen = this.tipCatalog.slice(); }
+    const ordered = [];
+    for (let offset = 0; offset < this.tipCatalog.length; offset += 1) {
+      const candidate = this.tipCatalog[(this.tipCursor + offset) % this.tipCatalog.length];
+      if (candidate && unseen.some((tip) => tip.id === candidate.id)) ordered.push(candidate);
+    }
+    const chosen = (ordered.length > 1 && this.lastTipId !== null ? ordered.find((tip) => tip.id !== this.lastTipId) : null) || ordered[0];
+    if (!chosen) { this.activeTip = null; return; }
+    const chosenIndex = this.tipCatalog.findIndex((tip) => tip.id === chosen.id);
+    this.tipCursor = chosenIndex >= 0 ? (chosenIndex + 1) % this.tipCatalog.length : 0;
+    this.shownTipIds.push(chosen.id);
+    this.lastTipId = chosen.id;
+    this.activeTip = chosen;
+  },
+  scheduleNextTip(delayMs) {
+    if (this.tipTimer !== null) clearTimeout(this.tipTimer);
+    if (!this.state.tips || !this.busy) return;
+    this.tipTimer = setTimeout(() => {
+      this.tipTimer = null;
+      if (!this.state.tips || !this.busy) { this.activeTip = null; return; }
+      this.pickNextTip();
+      if (this.state.tips && this.busy) this.scheduleNextTip(this.tipTiming.rotationIntervalMs);
+    }, delayMs);
+  },
+  startTipRotation() {
+    this.clearTip();
+    this.tipSuppressedByError = false;
+    if (this.state.tips && this.busy) this.scheduleNextTip(this.tipTiming.initialDelayMs);
+  },
   get filteredCommands() {
     const prefix = this.input.trimStart();
     if (!prefix.startsWith('/') || /\s/.test(prefix)) return [];
@@ -418,21 +479,38 @@ window.itemdApp = () => ({
     this.$nextTick(() => { this.$refs.transcript.scrollTop = this.$refs.transcript.scrollHeight; });
   },
   setState(state) {
+    const wasBusy = this.busy;
     this.state = state;
     this.busy = state.busy;
     this.status = this.busy ? 'RUNNING' : 'READY';
+    if (!this.state.tips || !this.busy) {
+      this.clearTip();
+    } else if (!wasBusy && this.busy && this.tipTimer === null) {
+      this.startTipRotation();
+    }
     if (!this.busy) { this.activity = ''; this.approval = ''; }
   },
   applyEvents(events) {
     events.forEach((event) => {
       this.sequence = Math.max(this.sequence, event.seq || this.sequence);
-      if (event.type === 'log') this.addEntry(event.label, event.message, event.tone || 'text');
+      if (event.type === 'log') {
+        if (event.tone === 'error') { this.tipSuppressedByError = true; this.clearTip(); }
+        this.addEntry(event.label, event.message, event.tone || 'text');
+      }
       if (event.type === 'reasoning' && this.showingReasoning) this.addEntry('reasoning step ' + event.step, event.text, 'reasoning');
       if (event.type === 'activity') this.activity = (event.step === undefined ? '' : 'step ' + event.step + ' • ') + event.phase + ' • ' + event.message;
-      if (event.type === 'status') { this.busy = event.status !== 'ready'; this.status = event.status.toUpperCase(); if (!this.busy) this.activity = ''; }
+      if (event.type === 'status') {
+        const wasBusy = this.busy;
+        this.busy = event.status !== 'ready';
+        this.status = event.status.toUpperCase();
+        if (!this.busy || event.status === 'stopping') { this.clearTip(); if (!this.busy) this.activity = ''; }
+        else if (!wasBusy && this.busy && this.tipTimer === null) { this.startTipRotation(); }
+      }
       if (event.type === 'state') this.setState(event.state);
       if (event.type === 'run') {
         const result = event.result;
+        if (!result.ok) this.tipSuppressedByError = true;
+        this.clearTip();
         this.addEntry(result.ok ? 'done' : result.status, result.ok ? result.answer : result.error.message, result.ok ? 'success' : 'error');
         this.addEntry('run', result.steps + ' step' + (result.steps === 1 ? '' : 's') + ' • trace ' + result.traceId);
       }
@@ -448,6 +526,7 @@ window.itemdApp = () => ({
     if (result.replays) this.openPicker('Recorded runs', result.replays.map((replay) => ({ id: replay.traceId, action: '/replay', label: replay.traceId, detail: replay.modifiedAt })));
     if (result.sessions) this.openPicker('Recent sessions', result.sessions.map((session) => ({ id: session.id, action: '/resume', label: session.id.slice(0, 8), detail: session.updatedAt })));
     if (result.messages && result.session) {
+      this.resetTipSession();
       this.entries = [];
       this.addEntry('history', 'Restored session history');
       result.messages.forEach((message) => {
@@ -456,7 +535,7 @@ window.itemdApp = () => ({
         this.addEntry(label, text, label === 'you' ? 'user' : label === 'assistant' ? 'text' : 'reasoning');
       });
     }
-    if (result.replay && result.replay.ok) this.addEntry('replay ' + result.replay.traceId, JSON.stringify(result.replay.events, null, 2));
+    if (result.replay && result.replay.ok) { this.clearTip(); this.addEntry('replay ' + result.replay.traceId, JSON.stringify(result.replay.events, null, 2)); }
   },
   async sendLine() {
     const line = this.input.trim();
@@ -477,6 +556,7 @@ window.itemdApp = () => ({
       return;
     }
     if (line === '/new') {
+      this.resetTipSession();
       this.entries = [];
       this.input = ''; this.argumentHint = '';
       try { await this.submitCommand(line); }
@@ -496,10 +576,11 @@ window.itemdApp = () => ({
     }
     if (line === '/reasoning on') this.showingReasoning = true;
     if (line === '/reasoning off') this.showingReasoning = false;
+    this.clearTip();
     this.addEntry(line.startsWith('!') ? 'shell' : line.startsWith('/') ? 'command' : 'you', line, line.startsWith('/') ? 'text' : 'user');
     this.input = ''; this.argumentHint = '';
     try { await this.submitCommand(line); }
-    catch (error) { this.addEntry('error', error.message, 'error'); }
+    catch (error) { this.tipSuppressedByError = true; this.clearTip(); this.addEntry('error', error.message, 'error'); }
   },
   handleEscape() {
     if (this.pickerItems.length > 0) { this.closePicker(); return; }
@@ -507,6 +588,7 @@ window.itemdApp = () => ({
     this.configOpen = false;
   },
   async stopTask() {
+    this.clearTip();
     this.status = 'STOPPING'; this.footer = 'Stopping…';
     try { await this.api('/api/stop', { method: 'POST', body: '{}' }); }
     catch (error) { this.addEntry('error', error.message, 'error'); }
@@ -520,10 +602,14 @@ window.itemdApp = () => ({
   },
   async openSetup() { this.configOpen = false; try { await this.submitCommand('/setup browser ' + this.theme); } catch (error) { this.addEntry('configuration error', error.message, 'error'); } },
   async reloadConfig() { try { await this.submitCommand('/reload'); } catch (error) { this.addEntry('configuration error', error.message, 'error'); } },
+  async toggleTips() { try { await this.submitCommand('/tips ' + (this.state.tips ? 'off' : 'on')); } catch (error) { this.addEntry('configuration error', error.message, 'error'); } },
   toggleTheme() { this.theme = this.theme === 'dark' ? 'light' : 'dark'; },
   async init() {
+    window.addEventListener('beforeunload', () => this.clearTip());
     try {
       const data = await this.api('/api/state');
+      this.tipCatalog = Array.isArray(data.tips) ? data.tips : [];
+      if (data.tipTiming) this.tipTiming = data.tipTiming;
       this.setState(data.state); this.models = data.models; this.efforts = data.efforts; this.model = data.state.model; this.effort = data.state.effort;
       this.addEntry('', 'itemD is ready. Type a task below, / for commands, or ! for shell.');
       await this.refresh(); this.timer = setInterval(() => void this.refresh(), 500); this.$refs.input.focus();
@@ -607,7 +693,7 @@ export async function runWeb(options: WebOptions): Promise<void> {
     emitState();
     return true;
   };
-  const applySelection = async (selection: Partial<Pick<ItemDConfiguration, "model" | "effort">>): Promise<void> => {
+  const applySelection = async (selection: Partial<Pick<ItemDConfiguration, "model" | "effort" | "tips">>): Promise<void> => {
     const storedResult = await readConfiguration(config);
     if (!storedResult.ok) { emitLog(storedResult.error.message, "configuration error  ", "error"); return; }
     if (storedResult.configuration === null) {
@@ -640,7 +726,7 @@ export async function runWeb(options: WebOptions): Promise<void> {
     const words = line.split(/\s+/);
     const command = words[0];
     if (command === "/help") return { message: `${formatTuiCommandHelp()}\n\nEnter submits tasks. Prefix shell commands with !.` };
-    if (command === "/config") return { message: `provider: ${active.configuration.provider}\nmodel: ${active.configuration.model}\neffort: ${active.configuration.effort}\nweb search: ${active.configuration.webSearch?.enabled ? "enabled" : "disabled"}` };
+    if (command === "/config") return { message: `provider: ${active.configuration.provider}\nmodel: ${active.configuration.model}\neffort: ${active.configuration.effort}\nweb search: ${active.configuration.webSearch?.enabled ? "enabled" : "disabled"}\ntips: ${areTipsEnabled(active.configuration) ? "enabled" : "disabled"}` };
     if (command === "/reload") { const ok = await loadReplacement(); return { message: ok ? "Configuration reloaded." : "Reload failed.", tone: ok ? "success" : "error" }; }
     if (command === "/setup" || command === "/adapter") {
       if (words[1] !== undefined && words[1] !== "browser") return { message: "Usage: /setup [browser]", tone: "warning" };
@@ -670,6 +756,15 @@ export async function runWeb(options: WebOptions): Promise<void> {
       if (words[1] !== undefined && words[1] !== "on" && words[1] !== "off") return { message: "Usage: /reasoning [on|off]", tone: "warning" };
       showingReasoning = words[1] === undefined ? !showingReasoning : words[1] === "on";
       return { message: `Recorded reasoning ${showingReasoning ? "enabled" : "disabled"}.`, tone: "success" };
+    }
+    if (command === "/tips") {
+      const requested = words[1]?.toLowerCase();
+      if (words.length > 2 || (requested !== undefined && requested !== "on" && requested !== "off")) {
+        return { message: "Usage: /tips [on|off]", tone: "warning" };
+      }
+      const nextEnabled = requested === undefined ? !areTipsEnabled(active.configuration) : requested === "on";
+      await applySelection({ tips: nextEnabled });
+      return { message: `Contextual tips ${areTipsEnabled(active.configuration) ? "enabled" : "disabled"}.`, tone: "success" };
     }
     if (command === "/replays") {
       const result = await listTraces(options.workspaceRoot);
@@ -774,7 +869,16 @@ export async function runWeb(options: WebOptions): Promise<void> {
       try {
         if (requestUrl.pathname === "/api/state" && request.method === "GET") {
           const provider = PROVIDER_CATALOG.find((candidate) => candidate.id === active.configuration.provider && candidate.enabled) ?? PROVIDER_CATALOG[0];
-          sendJson(response, 200, { state: configurationState(active, options.workspaceRoot, busy), models: provider.enabled ? provider.models : [], efforts: provider.enabled ? provider.reasoningEfforts : [] }); return;
+          sendJson(response, 200, {
+            state: configurationState(active, options.workspaceRoot, busy),
+            models: provider.enabled ? provider.models : [],
+            efforts: provider.enabled ? provider.reasoningEfforts : [],
+            tips: getEligibleTips("web"),
+            tipTiming: {
+              initialDelayMs: DEFAULT_TIP_INITIAL_DELAY_MS,
+              rotationIntervalMs: DEFAULT_TIP_ROTATION_INTERVAL_MS,
+            },
+          }); return;
         }
         if (requestUrl.pathname === "/api/events" && request.method === "GET") {
           const since = Number(requestUrl.searchParams.get("since") ?? "0"); sendJson(response, 200, { events: events.filter((event) => event.seq > since) }); return;
