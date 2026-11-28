@@ -75,6 +75,7 @@ import {
   formatActivitySnapshot,
   formatShellApprovalPanel,
   resolveOpenTuiTipPresentation,
+  resolveShellApprovalKey,
 } from "./opentui-activity.ts";
 import {
   ContextualTipController,
@@ -943,6 +944,7 @@ export async function runOpenTui(options: OpenTuiOptions): Promise<void> {
     approvalText.content = "";
     renderTip();
     taskInput.setText("");
+    taskInput.blur();
     taskInput.placeholder = "itemD is working…";
     footer.content = DEFAULT_FOOTER_TEXT;
     footer.fg = COLORS.muted;
@@ -961,7 +963,7 @@ export async function runOpenTui(options: OpenTuiOptions): Promise<void> {
     appendLog(
       "approval  ",
       `The model requested: ${command}\n` +
-        "Enter 1 for once, 2 to allow this exact command later, or 3 to deny.",
+        "Press 1 for once, 2 to allow this exact command later, or 3 / Esc to deny.",
       COLORS.warning,
     );
     approvalText.content = formatShellApprovalPanel(command);
@@ -970,7 +972,7 @@ export async function runOpenTui(options: OpenTuiOptions): Promise<void> {
     updateActivity("waiting_for_approval  •  shell command", true);
     footer.content = " Approval: 1 once • 2 allow later • 3 deny • Esc deny ";
     footer.fg = COLORS.warning;
-    taskInput.placeholder = "Enter 1, 2, or 3";
+    taskInput.placeholder = "Press 1, 2, 3, or Esc";
 
     return new Promise<ShellApprovalDecision>((resolve) => {
       const onAbort = (): void => {
@@ -2170,11 +2172,23 @@ export async function runOpenTui(options: OpenTuiOptions): Promise<void> {
       return;
     }
 
-    if (key.name === "escape" && pendingShellApproval !== null) {
-      key.stopPropagation();
-      resolvePendingShellApproval("deny");
-      showToast("Shell command denied", COLORS.warning);
-      return;
+    if (pendingShellApproval !== null) {
+      const decision = resolveShellApprovalKey(key);
+
+      if (decision !== null) {
+        key.preventDefault();
+        key.stopPropagation();
+        resolvePendingShellApproval(decision);
+        showToast(
+          decision === "once"
+            ? "Shell command approved once"
+            : decision === "always"
+              ? "Shell command allowed for this session"
+              : "Shell command denied",
+          decision === "deny" ? COLORS.warning : COLORS.success,
+        );
+        return;
+      }
     }
 
     if (

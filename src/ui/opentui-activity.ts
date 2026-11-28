@@ -1,5 +1,41 @@
+import type { ShellApprovalDecision } from "../permissions/shell-approval.ts";
 import type { TipVisibilityState } from "./tips.ts";
 import { shouldShowContextualTip } from "./tips.ts";
+
+export type ApprovalKeyInput = {
+  name?: string;
+  sequence?: string;
+  ctrl?: boolean;
+  meta?: boolean;
+};
+
+export function resolveShellApprovalKey(
+  key: ApprovalKeyInput,
+): ShellApprovalDecision | null {
+  if (key.ctrl === true || key.meta === true) {
+    return null;
+  }
+
+  if (key.name === "escape") {
+    return "deny";
+  }
+
+  const candidate = key.sequence ?? key.name;
+
+  if (candidate === "1" || key.name === "1") {
+    return "once";
+  }
+
+  if (candidate === "2" || key.name === "2") {
+    return "always";
+  }
+
+  if (candidate === "3" || key.name === "3") {
+    return "deny";
+  }
+
+  return null;
+}
 
 export type ActivitySnapshot = {
   phase: string;
