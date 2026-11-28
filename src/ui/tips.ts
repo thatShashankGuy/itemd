@@ -51,8 +51,8 @@ export type TipSchedulerOptions = {
   onTick: () => void;
 };
 
-export const DEFAULT_TIP_INITIAL_DELAY_MS = 2_000;
-export const DEFAULT_TIP_ROTATION_INTERVAL_MS = 10_000;
+export const DEFAULT_TIP_INITIAL_DELAY_MS = 0;
+export const DEFAULT_TIP_ROTATION_INTERVAL_MS = 18_000;
 
 export const TIP_CATALOG = [
   {

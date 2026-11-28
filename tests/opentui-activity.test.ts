@@ -90,8 +90,8 @@ describe("OpenTUI activity presentation", () => {
       return (lighter + 0.05) / (darker + 0.05);
     };
 
-    // Dark theme: muted (#8b949e) on panel (#161b22); Light theme: muted (#59636e) on panel (#ffffff)
-    expect(contrastRatio("#8b949e", "#161b22")).toBeGreaterThanOrEqual(4.5);
-    expect(contrastRatio("#59636e", "#ffffff")).toBeGreaterThanOrEqual(4.5);
+    // Dark theme: text (#f0f3f6) on panel (#161b22); Light theme: text (#1f2328) on panel (#ffffff)
+    expect(contrastRatio("#f0f3f6", "#161b22")).toBeGreaterThanOrEqual(7);
+    expect(contrastRatio("#1f2328", "#ffffff")).toBeGreaterThanOrEqual(7);
   });
 });

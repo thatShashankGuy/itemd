@@ -537,7 +537,7 @@ export async function runOpenTui(options: OpenTuiOptions): Promise<void> {
     id: "tip-text",
     content: "",
     width: "100%",
-    fg: COLORS.muted,
+    fg: COLORS.text,
     selectable: false,
     wrapMode: "word",
   });
@@ -1003,7 +1003,7 @@ export async function runOpenTui(options: OpenTuiOptions): Promise<void> {
     activityBox.backgroundColor = theme.panel;
     activityText.fg = theme.muted;
     tipBox.backgroundColor = theme.panel;
-    tipText.fg = theme.muted;
+    tipText.fg = theme.text;
     approvalPanel.backgroundColor = theme.panel;
     approvalText.fg = theme.warning;
     transcript.viewport.backgroundColor = theme.background;
