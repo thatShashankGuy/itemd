@@ -38,7 +38,7 @@ import { openSessionStore, type Session } from "../session/store.ts";
 const DEFAULT_HOST = "127.0.0.1";
 const MAX_BODY_BYTES = 128 * 1024;
 const MAX_EVENTS = 400;
-const LOGO_NAME = "Just_One_More_Commit.png";
+const LOGO_NAME = "itemd-dragon.png";
 
 type ActiveConfiguration = {
   configuration: ItemDConfiguration;
@@ -224,7 +224,7 @@ function pageHtml(token: string): string {
     body.light { --bg: #f6f8fa; --panel: #ffffff; --panel-2: #f0f2f4; --text: #1f2328; --muted: #59636e; --accent: #c62828; --success: #1a7f37; --warning: #9a6700; --error: #cf222e; --user: #b42318; --scrim: rgb(255 255 255 / .7); }
     .app { height: 100vh; min-height: 100vh; display: grid; grid-template-rows: auto 1fr auto; }
     header { display: flex; align-items: center; gap: .75rem; padding: .35rem .75rem; background: var(--bg); }
-    #logo { width: 64px; height: 56px; object-fit: contain; image-rendering: pixelated; }
+    #logo { width: 64px; height: 56px; object-fit: contain; background: transparent; image-rendering: pixelated; }
     .brand { min-width: 0; flex: 1; color: var(--accent); font-weight: 700; }
     .status { color: var(--success); white-space: nowrap; }
     .status.running { color: var(--warning); }
@@ -332,7 +332,7 @@ function pageHtml(token: string): string {
 <script defer src="https://cdn.jsdelivr.net/npm/alpinejs@3.14.9/dist/cdn.min.js"></script>
 <script>
 window.itemdApp = () => ({
-  token: ${tokenJson}, sequence: 0, busy: false, status: 'READY', theme: 'dark',
+  token: ${tokenJson}, sequence: 0, busy: false, status: 'READY', theme: 'light',
   input: '', inputPlaceholder: 'Describe a task, type / for commands, or ! for shell', argumentHint: '', selectedCommandIndex: 0, pickerItems: [], pickerTitle: '', pickerIndex: 0, footer: 'Enter submits • Shift+Enter newline • / commands • ! shell', activity: '', approval: '',
   commands: [
     { usage: '/help', description: 'Show commands and keyboard controls', requiresArgument: false },
@@ -706,7 +706,7 @@ export async function runWeb(options: WebOptions): Promise<void> {
     if (!written.ok) { emitLog(written.error.message, "configuration error  ", "error"); return; }
     if (await loadReplacement()) emitLog("Saved and applied.", "configuration  ", "success");
   };
-  const runSetup = (theme: "dark" | "light" = "dark"): void => {
+  const runSetup = (theme: "dark" | "light" = "light"): void => {
     if (setupRunning) { emitLog("Browser setup is already open.", "configuration  ", "warning"); return; }
     setupRunning = true;
     emitLog("Browser setup opened. Return here after saving.", "configuration  ", "text");
@@ -731,7 +731,7 @@ export async function runWeb(options: WebOptions): Promise<void> {
     if (command === "/reload") { const ok = await loadReplacement(); return { message: ok ? "Configuration reloaded." : "Reload failed.", tone: ok ? "success" : "error" }; }
     if (command === "/setup" || command === "/adapter") {
       if (words[1] !== undefined && words[1] !== "browser") return { message: "Usage: /setup [browser]", tone: "warning" };
-      const requestedTheme = words[2] === "light" || words[2] === "dark" ? words[2] : "dark";
+      const requestedTheme = words[2] === "light" || words[2] === "dark" ? words[2] : "light";
       if (words.length > 3 || (words[2] !== undefined && words[2] !== "light" && words[2] !== "dark")) return { message: "Usage: /setup browser [dark|light]", tone: "warning" };
       runSetup(requestedTheme); return { message: "Browser setup opened.", tone: "text" };
     }

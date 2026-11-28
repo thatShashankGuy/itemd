@@ -1,6 +1,6 @@
 # itemD
 
-<img src="/assets/Just_One_More_Commit.png" alt="Just one more commit" width="360" />
+<img src="/assets/itemd-dragon.png" alt="itemd" width="240" />
 
 itemD is a framework-light TypeScript and Node.js coding-agent harness that
 keeps the runtime around the model visible: model calls, tool requests,
@@ -197,8 +197,8 @@ From a standalone installation, use `itemd --version` to show the installed
 release, `itemd --update` to download the latest platform binary, or
 `itemd --uninstall` to remove the binary while preserving configuration.
 
-The full-screen interface starts in dark mode. `/theme light` switches to a
-light terminal theme, `/theme dark` switches back, and `/theme` toggles the
+The full-screen interface starts in light mode. `/theme dark` switches to a
+dark terminal theme, `/theme light` switches back, and `/theme` toggles the
 current theme. Theme changes affect presentation only; the active provider,
 model, credentials, and agent state are unchanged.
 

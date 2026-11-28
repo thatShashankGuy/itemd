@@ -135,7 +135,7 @@ const LIGHT_THEME: UiTheme = {
   selectionText: "#5c0010",
 };
 
-let COLORS: UiTheme = DARK_THEME;
+let COLORS: UiTheme = LIGHT_THEME;
 
 type LogColorRole =
   | "text"
@@ -172,11 +172,15 @@ const KEYBOARD_HELP =
   "Mouse drag     Select and copy transcript text\n" +
   "Ctrl+C         Exit itemD";
 
-const LOGO_ASSET_NAME = "Just_One_More_Commit.png";
+const LOGO_ASSET_BY_THEME: Record<ThemeName, string> = {
+  light: "itemd-dragon-light.png",
+  dark: "itemd-dragon-dark.png",
+};
 const MAX_REPLAY_CHOICES = 12;
 const REPLAY_EVENT_DELAY_MS = 120;
 
-function logoSource(): URL | Blob {
+function logoSource(themeName: ThemeName = COLORS.name): URL | Blob {
+  const assetName = LOGO_ASSET_BY_THEME[themeName];
   const bun = (
     globalThis as {
       Bun?: {
@@ -185,7 +189,7 @@ function logoSource(): URL | Blob {
     }
   ).Bun;
   const embeddedLogo = bun?.embeddedFiles?.find((file) =>
-    file.name?.includes(LOGO_ASSET_NAME),
+    file.name?.includes(assetName),
   );
 
   if (embeddedLogo !== undefined) {
@@ -193,8 +197,8 @@ function logoSource(): URL | Blob {
   }
 
   const assetPath = isStandaloneExecutable()
-    ? `assets/${LOGO_ASSET_NAME}`
-    : `../../assets/${LOGO_ASSET_NAME}`;
+    ? `assets/${assetName}`
+    : `../../assets/${assetName}`;
 
   return new URL(assetPath, import.meta.url);
 }
@@ -339,7 +343,7 @@ function configurationText(active: ActiveConfiguration): string {
 }
 
 export async function runOpenTui(options: OpenTuiOptions): Promise<void> {
-  COLORS = DARK_THEME;
+  COLORS = LIGHT_THEME;
   const initialActive = await runInitialSetup(options.config);
 
   if (initialActive === null) {
@@ -991,6 +995,7 @@ export async function runOpenTui(options: OpenTuiOptions): Promise<void> {
     renderer.setBackgroundColor(theme.background);
     app.backgroundColor = theme.background;
     header.backgroundColor = theme.background;
+    logo.source = logoSource(theme.name);
     logoFallback.color = theme.accent;
     statusText.fg = busy ? theme.warning : theme.success;
     activityBox.backgroundColor = theme.panel;
@@ -1623,6 +1628,7 @@ export async function runOpenTui(options: OpenTuiOptions): Promise<void> {
       const result = await runBrowserSetup({
         config: options.config,
         initialConfiguration: active.configuration,
+        theme: COLORS.name,
         signal: controller.signal,
       });
 
