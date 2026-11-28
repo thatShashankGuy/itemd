@@ -34,6 +34,7 @@ export type { AgentRunResult } from "./types.ts";
 export type AgentRunOptions = {
   initialMessages?: readonly ModelMessage[];
   maxSteps?: number;
+  debug?: boolean;
   onMessage?: (message: ModelMessage) => void | Promise<void>;
   onRuntimeEvent?: AgentRuntimeEventHandler;
   signal?: AbortSignal;
@@ -239,6 +240,7 @@ export async function runAgent(
     typeof options === "number" ? undefined : options.onMessage;
   const onRuntimeEvent =
     typeof options === "number" ? undefined : options.onRuntimeEvent;
+  const debug = typeof options === "number" ? false : options.debug === true;
   const interactionMode = selectInteractionMode(task);
   const messages: ModelMessage[] =
     typeof options === "number" || options.initialMessages === undefined
@@ -252,6 +254,7 @@ export async function runAgent(
     task,
     ...adapter.metadata,
     mode: interactionMode,
+    ...(debug ? { debug: true } : {}),
     maxSteps,
   });
 
@@ -281,7 +284,10 @@ export async function runAgent(
       adapter,
       messages,
       signal,
-      { interactionMode },
+      {
+        interactionMode,
+        ...(debug ? { debug: true } : {}),
+      },
       step,
       trace.id,
       onRuntimeEvent,

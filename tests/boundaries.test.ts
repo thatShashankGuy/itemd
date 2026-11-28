@@ -378,5 +378,21 @@ describe("trace replay", () => {
     );
     expect(harnessText).toContain("step 1 • harness message (max_tokens)");
     expect(harnessText).toContain("cut off by the token limit");
+
+    const debugModelCall = formatReplayEvent(
+      {
+        type: "model_call",
+        step: 1,
+        durationMs: 42,
+        result: {
+          ok: true,
+          action: { type: "final", text: "Hello!" },
+          rawResponse: { id: "chatcmpl-42", usage: { total_tokens: 12 } },
+        },
+      },
+      false,
+    );
+    expect(debugModelCall).toContain("raw response:");
+    expect(debugModelCall).toContain('"id": "chatcmpl-42"');
   });
 });

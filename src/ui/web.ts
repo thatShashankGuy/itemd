@@ -77,6 +77,7 @@ type WebState = {
 export type WebOptions = {
   workspaceRoot: string;
   config?: ConfigurationOptions;
+  debug?: boolean;
   sessionDbPath?: string;
   host?: string;
   port?: number;
@@ -800,6 +801,7 @@ export async function runWeb(options: WebOptions): Promise<void> {
     const controller = activeController;
     void runAgent(task, active.adapter, options.workspaceRoot, {
       signal: controller.signal,
+      ...(options.debug === true ? { debug: true } : {}),
       tools: active.webSearchProvider === undefined ? {} : { webSearchProvider: active.webSearchProvider },
       initialMessages: sessionContext.messages,
       onMessage: (message: ModelMessage): void => {

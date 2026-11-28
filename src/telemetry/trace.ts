@@ -36,6 +36,7 @@ type TraceEvent =
       model: string;
       effort: ReasoningEffort;
       mode: InteractionMode;
+      debug?: boolean;
       maxSteps: number;
     }
   | {
@@ -288,6 +289,14 @@ export function formatReplayEvent(
         .map((call) => String(call.name ?? "unknown"))
         .join(", ");
       lines.push(`tools requested: ${names || "unknown"}`);
+    }
+
+    if (
+      result !== undefined &&
+      "rawResponse" in result &&
+      result.rawResponse !== undefined
+    ) {
+      lines.push(`raw response:\n${formatReplayJson(result.rawResponse)}`);
     }
 
     return trimReplayText(lines.join("\n"));

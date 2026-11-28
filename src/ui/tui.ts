@@ -334,6 +334,7 @@ export type RunTuiOptions = {
   resumeSessionId?: string;
   sessionDbPath?: string;
   shellMode?: ShellExecutionMode;
+  debug?: boolean;
   workspaceRoot?: string;
   config?: ConfigurationOptions;
   editor?: Pick<EditorComposerOptions, "env" | "tempDirectory" | "execute">;
@@ -379,6 +380,7 @@ export async function runTui(
       ...(options.shellMode === undefined
         ? {}
         : { shellMode: options.shellMode }),
+      ...(options.debug === true ? { debug: true } : {}),
       ...(options.editor === undefined ? {} : { editor: options.editor }),
     });
     return;
@@ -684,6 +686,7 @@ export async function runTui(
           active.adapter,
           workspaceRoot,
           {
+            ...(options.debug === true ? { debug: true } : {}),
             tools: {
               shellMode: options.shellMode ?? "ask",
               shellApproval,
