@@ -1,6 +1,16 @@
 import type { ShellApprovalDecision } from "../permissions/shell-approval.ts";
 import type { TipVisibilityState } from "./tips.ts";
 import { shouldShowContextualTip } from "./tips.ts";
+export {
+  collectConfigurationSecrets,
+  formatToolFinished,
+  sanitizeToolDiagnostic,
+  type ToolFinishedEvent,
+  type ToolFinishedPhase,
+  type ToolFinishedPresentation,
+  type ToolFinishedPresentationOptions,
+  type ToolFinishedTone,
+} from "./tool-presentation.ts";
 
 export type ApprovalKeyInput = {
   name?: string;

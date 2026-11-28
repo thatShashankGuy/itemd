@@ -518,6 +518,7 @@ async function executeShell(
         error: {
           code: "COMMAND_DENIED",
           message: "Shell command approval failed",
+          details: { source: "approval" },
         },
       };
     }
@@ -528,6 +529,7 @@ async function executeShell(
         error: {
           code: "COMMAND_DENIED",
           message: "Shell command was not approved",
+          details: { source: "user" },
         },
       };
     }
@@ -556,7 +558,9 @@ async function executeShell(
           ? "COMMAND_CANCELLED"
           : result.timedOut
             ? "COMMAND_TIMED_OUT"
-            : "COMMAND_FAILED",
+            : result.error?.code === "SPAWN_FAILED"
+              ? "SPAWN_FAILED"
+              : "COMMAND_FAILED",
         message: result.cancelled
           ? "Command cancelled"
           : result.timedOut

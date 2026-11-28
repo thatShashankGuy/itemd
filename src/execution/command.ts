@@ -1,4 +1,7 @@
 import { spawn } from "node:child_process";
+import { chmodSync, statSync } from "node:fs";
+import { createRequire } from "node:module";
+import { dirname, join } from "node:path";
 import { spawn as spawnPty, type IPty } from "node-pty";
 import { getErrorMessage } from "../shared/runtime.ts";
 
@@ -18,11 +21,64 @@ export type CommandResult = {
   cancelled: boolean;
   stdoutTruncated: boolean;
   stderrTruncated: boolean;
+  ptyFallbackReason?: string;
   error?: {
     code: "SPAWN_FAILED";
     message: string;
   };
 };
+
+export type ExecuteCommandOptions = {
+  spawnPty?: typeof spawnPty;
+};
+
+let checkedMacOsSpawnHelper = false;
+
+/**
+ * Some npm releases of node-pty unpack macOS prebuilds/darwin-*\/spawn-helper
+ * without execute bits, causing posix_spawn to fail with EACCES.
+ * Best-effort repair for real filesystem installs; standalone/read-only runs
+ * fall back cleanly when PTY spawning fails.
+ */
+function ensureMacOsSpawnHelperExecutable(): void {
+  if (checkedMacOsSpawnHelper || process.platform !== "darwin") {
+    return;
+  }
+
+  checkedMacOsSpawnHelper = true;
+
+  try {
+    const requireFromHere = createRequire(import.meta.url);
+    const nodePtyEntry = requireFromHere.resolve("node-pty");
+    const packageRoot = dirname(dirname(nodePtyEntry));
+    const candidates = [
+      join(
+        packageRoot,
+        "prebuilds",
+        `darwin-${process.arch}`,
+        "spawn-helper",
+      ),
+      join(packageRoot, "build", "Release", "spawn-helper"),
+    ];
+
+    for (const candidate of candidates) {
+      if (candidate.startsWith("/$bunfs/")) {
+        continue;
+      }
+
+      try {
+        const stats = statSync(candidate);
+        if (stats.isFile() && (stats.mode & 0o111) === 0) {
+          chmodSync(candidate, (stats.mode & 0o777) | 0o111);
+        }
+      } catch {
+        // Missing candidate or read-only filesystem; fallback handles failure.
+      }
+    }
+  } catch {
+    // Standalone or custom module layout; fallback handles PTY spawn failure.
+  }
+}
 
 function appendBounded(
   current: string,
@@ -49,18 +105,19 @@ function appendBounded(
   };
 }
 
-function executePtyCommand(
+async function executePtyCommand(
   executable: string,
   args: string[],
   cwd: string,
   timeoutMs: number,
   outputLimit: number,
   signal?: AbortSignal,
+  options: ExecuteCommandOptions = {},
 ): Promise<CommandResult> {
   const startedAt = Date.now();
 
   if (signal?.aborted) {
-    return Promise.resolve({
+    return {
       ok: false,
       stdout: "",
       stderr: "",
@@ -72,12 +129,18 @@ function executePtyCommand(
       cancelled: true,
       stdoutTruncated: false,
       stderrTruncated: false,
-    });
+    };
+  }
+
+  const ptySpawner = options.spawnPty ?? spawnPty;
+
+  if (options.spawnPty === undefined) {
+    ensureMacOsSpawnHelperExecutable();
   }
 
   let terminal: IPty;
   try {
-    terminal = spawnPty(executable, args, {
+    terminal = ptySpawner(executable, args, {
       cols: 120,
       rows: 40,
       cwd,
@@ -85,23 +148,20 @@ function executePtyCommand(
       env: process.env,
     });
   } catch (error: unknown) {
-    return Promise.resolve({
-      ok: false,
-      stdout: "",
-      stderr: "",
-      exitCode: null,
-      signal: null,
-      durationMs: Date.now() - startedAt,
+    const ptyReason = getErrorMessage(error);
+    const fallback = await executeStandardCommand(
+      executable,
+      args,
       cwd,
-      timedOut: false,
-      cancelled: false,
-      stdoutTruncated: false,
-      stderrTruncated: false,
-      error: {
-        code: "SPAWN_FAILED",
-        message: getErrorMessage(error),
-      },
-    });
+      timeoutMs,
+      outputLimit,
+      signal,
+    );
+
+    return {
+      ...fallback,
+      ptyFallbackReason: `PTY unavailable (${ptyReason}); ran without PTY`,
+    };
   }
 
   return new Promise<CommandResult>((resolveResult) => {
@@ -176,18 +236,13 @@ function executePtyCommand(
   });
 }
 
-/**
- * Runs a command directly, without a shell, and captures a bounded result.
- * Expected process failures resolve as data instead of rejecting the promise.
- */
-export function executeCommand(
+function executeStandardCommand(
   executable: string,
   args: string[],
   cwd: string,
-  timeoutMs = COMMAND_TIMEOUT_MS,
-  outputLimit = MAX_OUTPUT_CHARS,
+  timeoutMs: number,
+  outputLimit: number,
   signal?: AbortSignal,
-  pty = false,
 ): Promise<CommandResult> {
   const startedAt = Date.now();
 
@@ -205,17 +260,6 @@ export function executeCommand(
       stdoutTruncated: false,
       stderrTruncated: false,
     });
-  }
-
-  if (pty) {
-    return executePtyCommand(
-      executable,
-      args,
-      cwd,
-      timeoutMs,
-      outputLimit,
-      signal,
-    );
   }
 
   return new Promise<CommandResult>((resolveResult) => {
@@ -325,4 +369,40 @@ export function executeCommand(
       });
     });
   });
+}
+
+/**
+ * Runs a command directly, without a shell, and captures a bounded result.
+ * Expected process failures resolve as data instead of rejecting the promise.
+ */
+export function executeCommand(
+  executable: string,
+  args: string[],
+  cwd: string,
+  timeoutMs = COMMAND_TIMEOUT_MS,
+  outputLimit = MAX_OUTPUT_CHARS,
+  signal?: AbortSignal,
+  pty = false,
+  options: ExecuteCommandOptions = {},
+): Promise<CommandResult> {
+  if (pty) {
+    return executePtyCommand(
+      executable,
+      args,
+      cwd,
+      timeoutMs,
+      outputLimit,
+      signal,
+      options,
+    );
+  }
+
+  return executeStandardCommand(
+    executable,
+    args,
+    cwd,
+    timeoutMs,
+    outputLimit,
+    signal,
+  );
 }

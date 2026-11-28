@@ -169,7 +169,44 @@ describe("model shell execution policy", () => {
 
     await expect(pending).resolves.toMatchObject({
       ok: false,
-      error: { code: "COMMAND_DENIED" },
+      error: { code: "COMMAND_DENIED", details: { source: "user" } },
+    });
+  });
+
+  test("distinguishes policy blocks from user denials and preserves non-zero exit details after approval", async () => {
+    const workspace = await createWorkspace();
+    const approval = new ShellApprovalController(() => "once");
+
+    await expect(
+      executeTool(
+        { type: "shell", executable: "git", args: ["push"] },
+        workspace,
+        undefined,
+        { shellMode: "ask", shellApproval: approval },
+      ),
+    ).resolves.toMatchObject({
+      ok: false,
+      error: {
+        code: "COMMAND_DENIED",
+        details: { source: "policy" },
+      },
+    });
+
+    await expect(
+      executeTool(
+        { type: "shell", executable: "node", args: ["--check", "missing.js"] },
+        workspace,
+        undefined,
+        { shellMode: "ask", shellApproval: approval },
+      ),
+    ).resolves.toMatchObject({
+      ok: false,
+      error: {
+        code: "COMMAND_FAILED",
+        details: {
+          exitCode: 1,
+        },
+      },
     });
   });
 });
@@ -190,5 +227,67 @@ describe("pty command execution", () => {
     expect(result.ok).toBe(true);
     expect(result.stdout).toMatch(/v\d+/);
     expect(result.stderr).toBe("");
+  });
+
+  test("executes approved pty shell tool calls cleanly", async () => {
+    const workspace = await createWorkspace();
+    const approval = new ShellApprovalController(() => "once");
+    const result = await executeTool(
+      { type: "shell", executable: "node", args: ["--version"], pty: true },
+      workspace,
+      undefined,
+      { shellMode: "ask", shellApproval: approval },
+    );
+
+    expect(result).toMatchObject({
+      ok: true,
+      output: {
+        ok: true,
+        exitCode: 0,
+      },
+    });
+  });
+
+  test("falls back to non-PTY execution with a diagnostic when PTY spawning fails", async () => {
+    const workspace = await createWorkspace();
+    const result = await executeCommand(
+      process.execPath,
+      ["--version"],
+      workspace,
+      5_000,
+      10_000,
+      undefined,
+      true,
+      {
+        spawnPty: () => {
+          throw new Error("posix_spawnp failed.");
+        },
+      },
+    );
+
+    expect(result.ok).toBe(true);
+    expect(result.stdout).toMatch(/v\d+/);
+    expect(result.exitCode).toBe(0);
+    expect(result.ptyFallbackReason).toBe(
+      "PTY unavailable (posix_spawnp failed.); ran without PTY",
+    );
+  });
+
+  test("reports SPAWN_FAILED when spawning a nonexistent executable", async () => {
+    const workspace = await createWorkspace();
+    const result = await executeCommand(
+      "itemd-definitely-nonexistent-executable",
+      [],
+      workspace,
+      5_000,
+      10_000,
+      undefined,
+      false,
+    );
+
+    expect(result.ok).toBe(false);
+    expect(result.error).toMatchObject({
+      code: "SPAWN_FAILED",
+    });
   });
 });
