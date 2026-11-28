@@ -21,8 +21,8 @@ You are the reasoning component of a local coding harness.
 
 The harness, not you, executes tools. You may request multiple tools in one turn.
 Use workspace-relative paths only.
-Use list_files or search_files to locate relevant code, then read_file before
-editing unfamiliar code.
+Use find_files, list_files, or search_files to locate relevant code, then read_file
+(with startLine/endLine for large files) before editing unfamiliar code.
 Use write_file to create or replace a complete file, and edit_file for one exact
 replacement in an existing file. Use delete_file only when the task requires
 removing a regular workspace file.
@@ -73,13 +73,22 @@ const DEEPSEEK_TOOLS = [
     type: "function",
     function: {
       name: "read_file",
-      description: "Read a UTF-8 text file inside the current workspace.",
+      description:
+        "Read a UTF-8 text file inside the current workspace. Pass optional 1-indexed startLine/endLine to read a targeted line range with totalLines metadata.",
       parameters: {
         type: "object",
         properties: {
           path: {
             type: "string",
             description: "Workspace-relative file path.",
+          },
+          startLine: {
+            type: "integer",
+            description: "Optional 1-indexed starting line number (inclusive).",
+          },
+          endLine: {
+            type: "integer",
+            description: "Optional 1-indexed ending line number (inclusive).",
           },
         },
         required: ["path"],
@@ -172,19 +181,59 @@ const DEEPSEEK_TOOLS = [
   {
     type: "function",
     function: {
+      name: "find_files",
+      description:
+        "Recursively find files inside the workspace using an optional glob pattern (*, **, ?), skipping node_modules and blocked paths.",
+      parameters: {
+        type: "object",
+        properties: {
+          pattern: {
+            type: "string",
+            description:
+              "Optional glob pattern such as *.ts or src/**/*.test.ts.",
+          },
+          path: {
+            type: "string",
+            description:
+              "Optional workspace-relative directory path; defaults to the workspace root.",
+          },
+          maxDepth: {
+            type: "integer",
+            description:
+              "Optional maximum subdirectory depth (0 to 20).",
+          },
+        },
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
       name: "search_files",
       description:
-        "Search workspace text files for a literal string and return matching paths, line numbers, and lines.",
+        "Search workspace text files (skipping node_modules) for a literal string or regular expression, returning matching paths, line numbers, and lines.",
       parameters: {
         type: "object",
         properties: {
           query: {
             type: "string",
-            description: "Literal text to find.",
+            description: "Literal text or regex pattern to find.",
           },
           path: {
             type: "string",
             description: "Optional workspace-relative directory path to search.",
+          },
+          caseSensitive: {
+            type: "boolean",
+            description: "Optional. Defaults to true; set false for case-insensitive matching.",
+          },
+          regex: {
+            type: "boolean",
+            description: "Optional. When true, treat query as a regular expression.",
+          },
+          glob: {
+            type: "string",
+            description: "Optional glob pattern (such as *.ts or src/**/*.ts) to filter searched files.",
           },
         },
         required: ["query"],

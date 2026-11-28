@@ -29,14 +29,19 @@ import {
 } from "../permissions/shell-approval.ts";
 import {
   checkRegularFile,
+  DEFAULT_IGNORED_DIRECTORIES,
+  matchesWorkspaceGlob,
   MAX_FILE_BYTES,
   resolveWorkspaceDirectory,
   resolveWorkspaceFile,
   resolveWorkspaceFileForWrite,
 } from "../workspace/files.ts";
+import { MAX_FIND_DEPTH } from "./contracts.ts";
 import type { SearchProvider } from "../web/provider.ts";
 
 const MAX_LIST_ENTRIES = 500;
+const MAX_FIND_ENTRIES = 500;
+const MAX_READ_RANGE_LINES = 500;
 const MAX_SEARCH_MATCHES = 200;
 const MAX_SEARCH_OUTPUT_CHARS = 50_000;
 
@@ -74,10 +79,33 @@ async function emitToolActivity(
   }
 }
 
+type ReadFileRangeResult = {
+  path: string;
+  startLine: number;
+  endLine: number;
+  totalLines: number;
+  content: string;
+  truncated: boolean;
+};
+
+function splitFileLines(content: string): string[] {
+  if (content.length === 0) {
+    return [];
+  }
+
+  const lines = content.split(/\r?\n/);
+
+  if (lines.at(-1) === "") {
+    lines.pop();
+  }
+
+  return lines;
+}
+
 async function executeReadFile(
   call: Extract<ToolCall, { type: "read_file" }>,
   workspaceRoot: string,
-): Promise<ToolResult<string>> {
+): Promise<ToolResult<string | ReadFileRangeResult>> {
   const resolvedPath = await resolveWorkspaceFile(workspaceRoot, call.path);
 
   if (!resolvedPath.ok) {
@@ -93,9 +121,39 @@ async function executeReadFile(
   try {
     const content = await readFile(resolvedPath.path, "utf8");
 
+    if (call.startLine === undefined && call.endLine === undefined) {
+      return {
+        ok: true,
+        output: content,
+      };
+    }
+
+    const lines = splitFileLines(content);
+    const totalLines = lines.length;
+    const requestedStart = call.startLine ?? 1;
+    const requestedEnd = call.endLine ?? totalLines;
+    const cappedEnd = Math.min(
+      requestedEnd,
+      totalLines,
+      requestedStart + MAX_READ_RANGE_LINES - 1,
+    );
+    const truncated = cappedEnd < Math.min(requestedEnd, totalLines);
+    const sliced =
+      requestedStart > totalLines
+        ? []
+        : lines.slice(requestedStart - 1, cappedEnd);
+
     return {
       ok: true,
-      output: content,
+      output: {
+        path: call.path,
+        startLine: requestedStart,
+        endLine:
+          sliced.length === 0 ? requestedStart - 1 : requestedStart + sliced.length - 1,
+        totalLines,
+        content: sliced.join("\n"),
+        truncated,
+      },
     };
   } catch (error: unknown) {
     return {
@@ -377,6 +435,112 @@ async function executeListFiles(
   }
 }
 
+async function executeFindFiles(
+  call: Extract<ToolCall, { type: "find_files" }>,
+  workspaceRoot: string,
+): Promise<
+  ToolResult<{
+    path: string;
+    pattern?: string;
+    entries: string[];
+    truncated: boolean;
+  }>
+> {
+  const resolvedDirectory = await resolveWorkspaceDirectory(
+    workspaceRoot,
+    call.path,
+  );
+
+  if (!resolvedDirectory.ok) {
+    return resolvedDirectory;
+  }
+
+  const maxDepth = call.maxDepth ?? MAX_FIND_DEPTH;
+  const entries: string[] = [];
+  const visitedDirectories = new Set<string>([resolvedDirectory.path]);
+  let truncated = false;
+
+  async function visit(directoryPath: string, depth: number): Promise<void> {
+    if (entries.length >= MAX_FIND_ENTRIES || truncated) {
+      truncated = true;
+      return;
+    }
+
+    const directoryEntries = await readdir(directoryPath, {
+      withFileTypes: true,
+    });
+
+    for (const entry of directoryEntries.sort((left, right) =>
+      left.name.localeCompare(right.name),
+    )) {
+      if (entries.length >= MAX_FIND_ENTRIES || truncated) {
+        truncated = true;
+        return;
+      }
+
+      if (DEFAULT_IGNORED_DIRECTORIES.has(entry.name)) {
+        continue;
+      }
+
+      const entryPath = resolve(directoryPath, entry.name);
+      const relativeEntryPath = workspaceRelativePath(workspaceRoot, entryPath);
+      const safetyCheck = await resolveWorkspaceFile(
+        workspaceRoot,
+        relativeEntryPath,
+      );
+
+      if (!safetyCheck.ok) {
+        continue;
+      }
+
+      if (entry.isDirectory()) {
+        if (depth >= maxDepth || visitedDirectories.has(safetyCheck.path)) {
+          continue;
+        }
+
+        visitedDirectories.add(safetyCheck.path);
+        await visit(entryPath, depth + 1);
+        continue;
+      }
+
+      if (!entry.isFile()) {
+        continue;
+      }
+
+      if (
+        call.pattern !== undefined &&
+        !matchesWorkspaceGlob(relativeEntryPath, call.pattern)
+      ) {
+        continue;
+      }
+
+      entries.push(relativeEntryPath);
+    }
+  }
+
+  try {
+    await visit(resolvedDirectory.path, 0);
+
+    return {
+      ok: true,
+      output: {
+        path: call.path ?? ".",
+        ...(call.pattern === undefined ? {} : { pattern: call.pattern }),
+        entries,
+        truncated,
+      },
+    };
+  } catch (error: unknown) {
+    return {
+      ok: false,
+      error: {
+        code: "DIRECTORY_READ_FAILED",
+        message: getErrorMessage(error),
+      },
+    };
+  }
+}
+
 async function executeSearchFiles(
   call: Extract<ToolCall, { type: "search_files" }>,
   workspaceRoot: string,
@@ -390,7 +554,14 @@ async function executeSearchFiles(
     return resolvedDirectory;
   }
 
+  const caseSensitive = call.caseSensitive ?? true;
+  const matcher =
+    call.regex === true
+      ? new RegExp(call.query, caseSensitive ? "" : "i")
+      : undefined;
+  const normalizedQuery = caseSensitive ? call.query : call.query.toLowerCase();
   const matches: SearchMatch[] = [];
+  const visitedDirectories = new Set<string>([resolvedDirectory.path]);
   let outputChars = 0;
   let truncated = false;
 
@@ -410,6 +581,10 @@ async function executeSearchFiles(
         return;
       }
 
+      if (DEFAULT_IGNORED_DIRECTORIES.has(entry.name)) {
+        continue;
+      }
+
       const entryPath = resolve(directoryPath, entry.name);
       const relativeEntryPath = workspaceRelativePath(workspaceRoot, entryPath);
       const safetyCheck = await resolveWorkspaceFile(
@@ -422,11 +597,23 @@ async function executeSearchFiles(
       }
 
       if (entry.isDirectory()) {
+        if (visitedDirectories.has(safetyCheck.path)) {
+          continue;
+        }
+
+        visitedDirectories.add(safetyCheck.path);
         await visit(entryPath);
         continue;
       }
 
       if (!entry.isFile()) {
+        continue;
+      }
+
+      if (
+        call.glob !== undefined &&
+        !matchesWorkspaceGlob(relativeEntryPath, call.glob)
+      ) {
         continue;
       }
 
@@ -441,8 +628,14 @@ async function executeSearchFiles(
 
       for (let index = 0; index < lines.length; index += 1) {
         const line = lines[index] ?? "";
+        const matched =
+          matcher !== undefined
+            ? matcher.test(line)
+            : caseSensitive
+              ? line.includes(normalizedQuery)
+              : line.toLowerCase().includes(normalizedQuery);
 
-        if (!line.includes(call.query)) {
+        if (!matched) {
           continue;
         }
 
@@ -677,6 +870,9 @@ export async function executeTool(
 
     case "list_files":
       return executeListFiles(validation.call, workspaceRoot);
+
+    case "find_files":
+      return executeFindFiles(validation.call, workspaceRoot);
 
     case "search_files":
       return executeSearchFiles(validation.call, workspaceRoot);
