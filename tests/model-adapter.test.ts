@@ -222,6 +222,7 @@ describe("DeepSeek adapter requests", () => {
       "edit_file",
       "delete_file",
       "list_files",
+      "find_files",
       "search_files",
       "git_status",
       "git_diff",

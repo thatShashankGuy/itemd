@@ -1,9 +1,72 @@
 import { lstat, realpath, stat } from "node:fs/promises";
-import { dirname, isAbsolute, relative, resolve, sep } from "node:path";
+import { basename, dirname, isAbsolute, relative, resolve, sep } from "node:path";
 import { getErrorMessage } from "../shared/runtime.ts";
 import type { ToolResult, WorkspacePathResult } from "../tools/contracts.ts";
 
 export const MAX_FILE_BYTES = 200_000;
+export const DEFAULT_IGNORED_DIRECTORIES = new Set(["node_modules"]);
+
+function escapeRegexCharacter(character: string): string {
+  return character.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+function globToRegExp(pattern: string): RegExp {
+  const normalized = pattern.replaceAll("\\", "/");
+  let regexSource = "^";
+
+  for (let index = 0; index < normalized.length; index += 1) {
+    const character = normalized[index] ?? "";
+    const next = normalized[index + 1];
+
+    if (character === "*" && next === "*") {
+      const after = normalized[index + 2];
+      if (after === "/") {
+        regexSource += "(?:.*/)?";
+        index += 2;
+      } else {
+        regexSource += ".*";
+        index += 1;
+      }
+      continue;
+    }
+
+    if (character === "*") {
+      regexSource += "[^/]*";
+      continue;
+    }
+
+    if (character === "?") {
+      regexSource += "[^/]";
+      continue;
+    }
+
+    regexSource += escapeRegexCharacter(character);
+  }
+
+  regexSource += "$";
+  return new RegExp(regexSource);
+}
+
+/**
+ * Matches a workspace-relative POSIX path against a simple glob (*, **, ?).
+ * Patterns without a slash match either the filename or the full relative path.
+ */
+export function matchesWorkspaceGlob(
+  relativePath: string,
+  pattern: string,
+): boolean {
+  const normalizedPath = relativePath.replaceAll("\\", "/");
+  const normalizedPattern = pattern.replaceAll("\\", "/");
+  const matcher = globToRegExp(normalizedPattern);
+
+  if (!normalizedPattern.includes("/")) {
+    return (
+      matcher.test(basename(normalizedPath)) || matcher.test(normalizedPath)
+    );
+  }
+
+  return matcher.test(normalizedPath);
+}
 
 export function isInsideWorkspace(root: string, target: string): boolean {
   const relativePath = relative(root, target);
