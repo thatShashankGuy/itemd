@@ -33,6 +33,12 @@ describe("interaction policy", () => {
     ["How does DNS work?", "direct"],
     ["Explain recursion", "direct"],
     ["What is Git?", "direct"],
+    ["whats up my dawg ? ", "direct"],
+    ["hey", "direct"],
+    ["Hello there!", "direct"],
+    ["good morning", "direct"],
+    ["hey, fix the failing tests", "agent"],
+    ["hi, read package.json", "agent"],
     ["What is in src/index.ts?", "agent"],
     ["Fix the failing tests", "agent"],
     ["How do I run the test suite?", "agent"],
@@ -175,5 +181,42 @@ describe("interaction policy", () => {
       status: "failed",
       error: { code: "INTERACTION_POLICY_VIOLATION" },
     });
+  });
+
+  test("completes in one step when agent mode returns a non-empty final reply without DONE:", async () => {
+    const workspace = await createWorkspace();
+    let calls = 0;
+    const adapter: ModelAdapter = {
+      metadata: {
+        provider: "deepseek",
+        model: "deepseek-flash",
+        effort: "high",
+      },
+      async call() {
+        calls += 1;
+        return {
+          ok: true,
+          message: {
+            role: "assistant",
+            content: "Hey! What would you like to work on?",
+          },
+          action: {
+            type: "final",
+            text: "Hey! What would you like to work on?",
+            stopReason: "end_turn",
+          },
+        };
+      },
+    };
+
+    const result = await runAgent("tell me a quick status", adapter, workspace);
+
+    expect(result).toMatchObject({
+      ok: true,
+      status: "done",
+      answer: "Hey! What would you like to work on?",
+      steps: 1,
+    });
+    expect(calls).toBe(1);
   });
 });

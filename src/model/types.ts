@@ -32,9 +32,11 @@ export type ToolAction = {
   call: unknown;
 };
 
+export type ModelStopReason = "end_turn" | "max_tokens" | "refusal";
+
 export type ModelAction =
   | { type: "tool_calls"; calls: ToolAction[] }
-  | { type: "final"; text: string };
+  | { type: "final"; text: string; stopReason?: ModelStopReason };
 
 export type ModelError = {
   code: "MODEL_REQUEST_FAILED" | "INVALID_MODEL_RESPONSE";

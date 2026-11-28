@@ -1,4 +1,4 @@
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { realpath } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -76,7 +76,7 @@ describe("agent session history", () => {
     ]);
   });
 
-  test("emits continuation and tool-result messages in model order", async () => {
+  test("emits continuation and tool-result messages in model order and traces harness messages", async () => {
     const workspace = await createWorkspace();
     let callCount = 0;
     const emitted: ModelMessage[] = [];
@@ -94,11 +94,12 @@ describe("agent session history", () => {
             ok: true,
             message: {
               role: "assistant",
-              content: "I need to inspect the workspace.",
+              content: "I started inspecting the workspace but got cut off...",
             },
             action: {
               type: "final",
-              text: "I need to inspect the workspace.",
+              text: "I started inspecting the workspace but got cut off...",
+              stopReason: "max_tokens",
             },
           };
         }
@@ -160,5 +161,20 @@ describe("agent session history", () => {
       role: "tool",
       toolCallId: "call-1",
     });
+
+    const trace = await readFile(join(workspace, result.tracePath), "utf8");
+    const traceEvents = trace
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line) as Record<string, unknown>);
+    expect(traceEvents).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          type: "harness_message",
+          step: 1,
+          reason: "max_tokens",
+        }),
+      ]),
+    );
   });
 });

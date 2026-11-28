@@ -34,7 +34,6 @@ import { PROVIDER_CATALOG } from "../model/catalog.ts";
 import { createModelAdapter } from "../model/factory.ts";
 import {
   getErrorMessage,
-  isRecord,
   isStandaloneExecutable,
 } from "../shared/runtime.ts";
 import { createSerperSearchProvider } from "../web/provider.ts";
@@ -52,7 +51,11 @@ import {
   type ShellApprovalRequest,
   type ShellExecutionMode,
 } from "../permissions/shell-approval.ts";
-import { listTraces, replayTrace } from "../telemetry/trace.ts";
+import {
+  formatReplayEvent,
+  listTraces,
+  replayTrace,
+} from "../telemetry/trace.ts";
 import {
   formatTuiCommandHelp,
   suggestTuiCommands,
@@ -163,94 +166,6 @@ const KEYBOARD_HELP =
 const LOGO_ASSET_NAME = "Just_One_More_Commit.png";
 const MAX_REPLAY_CHOICES = 12;
 const REPLAY_EVENT_DELAY_MS = 120;
-const MAX_REPLAY_EVENT_CHARS = 20_000;
-
-function formatReplayJson(value: unknown): string {
-  try {
-    return JSON.stringify(value, null, 2) ?? String(value);
-  } catch {
-    return String(value);
-  }
-}
-
-function trimReplayText(value: string): string {
-  return value.length <= MAX_REPLAY_EVENT_CHARS
-    ? value
-    : `${value.slice(0, MAX_REPLAY_EVENT_CHARS)}\n[…replay event truncated]`;
-}
-
-function formatReplayEvent(
-  event: unknown,
-  includeReasoning: boolean,
-): string {
-  if (!isRecord(event) || typeof event.type !== "string") {
-    return trimReplayText(formatReplayJson(event));
-  }
-
-  if (event.type === "run_start") {
-    return [
-      `task: ${typeof event.task === "string" ? event.task : "unknown"}`,
-      `model: ${String(event.provider ?? "unknown")} / ${String(event.model ?? "unknown")} (${String(event.effort ?? "unknown")})`,
-      `step limit: ${String(event.maxSteps ?? "unknown")}`,
-    ].join("\n");
-  }
-
-  if (event.type === "model_call") {
-    const result = isRecord(event.result) ? event.result : undefined;
-    const message =
-      result !== undefined && isRecord(result.message)
-        ? result.message
-        : undefined;
-    const lines = [
-      `step ${String(event.step ?? "?")} • model call • ${String(event.durationMs ?? "?")}ms`,
-    ];
-
-    if (message !== undefined && typeof message.reasoning === "string") {
-      lines.push(
-        includeReasoning
-          ? `reasoning:\n${message.reasoning}`
-          : "reasoning hidden — use /reasoning on to show it",
-      );
-    }
-
-    const action = result !== undefined && isRecord(result.action)
-      ? result.action
-      : undefined;
-
-    if (action?.type === "final" && typeof action.text === "string") {
-      lines.push(`response:\n${action.text}`);
-    } else if (action?.type === "tool_calls" && Array.isArray(action.calls)) {
-      const names = action.calls
-        .filter(isRecord)
-        .map((call) => String(call.name ?? "unknown"))
-        .join(", ");
-      lines.push(`tools requested: ${names || "unknown"}`);
-    }
-
-    return trimReplayText(lines.join("\n"));
-  }
-
-  if (event.type === "tool_call") {
-    const request = isRecord(event.request) ? event.request : undefined;
-    return trimReplayText(
-      [
-        `step ${String(event.step ?? "?")} • tool call • ${String(event.durationMs ?? "?")}ms`,
-        `tool: ${String(request?.type ?? request?.name ?? "unknown")}`,
-        `result:\n${formatReplayJson(event.result)}`,
-      ].join("\n"),
-    );
-  }
-
-  if (event.type === "activity") {
-    return `step ${String(event.step ?? "?")} • ${String(event.phase ?? "activity")} • ${String(event.message ?? "")}`;
-  }
-
-  if (event.type === "run_end") {
-    return trimReplayText(`run complete\n${formatReplayJson(event.result)}`);
-  }
-
-  return trimReplayText(formatReplayJson(event));
-}
 
 function logoSource(): URL | Blob {
   const bun = (
