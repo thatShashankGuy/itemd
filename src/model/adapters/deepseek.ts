@@ -26,6 +26,8 @@ editing unfamiliar code.
 Use write_file to create or replace a complete file, and edit_file for one exact
 replacement in an existing file. Use delete_file only when the task requires
 removing a regular workspace file.
+Use git_status, git_diff, and git_log for read-only Git inspection instead of
+requesting shell commands.
 Use shell only for permitted inspection or test commands. Shell commands may
 request pty: true when terminal output formatting or terminal detection is
 required. The harness may ask the user for approval before execution.
@@ -186,6 +188,60 @@ const DEEPSEEK_TOOLS = [
           },
         },
         required: ["query"],
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "git_status",
+      description:
+        "Inspect the current Git branch along with staged, unstaged, and untracked workspace files.",
+      parameters: {
+        type: "object",
+        properties: {},
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "git_diff",
+      description:
+        "Inspect a bounded read-only Git diff for unstaged or staged changes, optionally scoped to one workspace path.",
+      parameters: {
+        type: "object",
+        properties: {
+          staged: {
+            type: "boolean",
+            description: "Optional. When true, inspect staged changes (--staged).",
+          },
+          path: {
+            type: "string",
+            description: "Optional workspace-relative file or directory path to filter the diff.",
+          },
+        },
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "git_log",
+      description:
+        "Inspect recent Git commits (bounded to 1–50 entries), optionally filtered to one workspace path.",
+      parameters: {
+        type: "object",
+        properties: {
+          limit: {
+            type: "integer",
+            description: "Optional number of commits to return (1 to 50; defaults to 10).",
+          },
+          path: {
+            type: "string",
+            description: "Optional workspace-relative file or directory path to filter commit history.",
+          },
+        },
       },
     },
   },

@@ -5,6 +5,7 @@ const MAX_TOOL_ARGUMENTS = 100;
 const MAX_ARGUMENT_CHARS = 4_096;
 const MAX_EDIT_TEXT_CHARS = 200_000;
 const MAX_SEARCH_QUERY_CHARS = 500;
+export const MAX_GIT_LOG_LIMIT = 50;
 
 export type ToolCall =
   | {
@@ -33,6 +34,19 @@ export type ToolCall =
   | {
       type: "search_files";
       query: string;
+      path?: string;
+    }
+  | {
+      type: "git_status";
+    }
+  | {
+      type: "git_diff";
+      staged?: boolean;
+      path?: string;
+    }
+  | {
+      type: "git_log";
+      limit?: number;
       path?: string;
     }
   | {
@@ -69,6 +83,8 @@ export type ToolError = {
     | "COMMAND_APPROVAL_REQUIRED"
     | "COMMAND_CANCELLED"
     | "COMMAND_TIMED_OUT"
+    | "NOT_A_GIT_REPO"
+    | "GIT_FAILED"
     | "WEB_SEARCH_DISABLED"
     | "WEB_SEARCH_FAILED"
     | "WEB_FETCH_FAILED"
@@ -274,6 +290,83 @@ export function validateToolCall(input: unknown): ValidationResult {
         call: {
           type: "search_files",
           query: input.query,
+          ...(input.path === undefined ? {} : { path: input.path }),
+        },
+      };
+    }
+
+    case "git_status": {
+      return {
+        ok: true,
+        call: {
+          type: "git_status",
+        },
+      };
+    }
+
+    case "git_diff": {
+      if (input.staged !== undefined && typeof input.staged !== "boolean") {
+        return invalidToolCall("git_diff.staged must be a boolean when provided");
+      }
+
+      if (input.path !== undefined && typeof input.path !== "string") {
+        return invalidToolCall("git_diff.path must be a string when provided");
+      }
+
+      if (typeof input.path === "string" && input.path.trim().length === 0) {
+        return invalidToolCall("git_diff.path must not be empty");
+      }
+
+      if (
+        typeof input.path === "string" &&
+        (input.path.length > MAX_ARGUMENT_CHARS || input.path.includes("\0"))
+      ) {
+        return invalidToolCall("git_diff.path is invalid");
+      }
+
+      return {
+        ok: true,
+        call: {
+          type: "git_diff",
+          ...(input.staged === undefined ? {} : { staged: input.staged }),
+          ...(input.path === undefined ? {} : { path: input.path }),
+        },
+      };
+    }
+
+    case "git_log": {
+      if (
+        input.limit !== undefined &&
+        (typeof input.limit !== "number" ||
+          !Number.isInteger(input.limit) ||
+          input.limit < 1 ||
+          input.limit > MAX_GIT_LOG_LIMIT)
+      ) {
+        return invalidToolCall(
+          `git_log.limit must be an integer between 1 and ${MAX_GIT_LOG_LIMIT}`,
+        );
+      }
+
+      if (input.path !== undefined && typeof input.path !== "string") {
+        return invalidToolCall("git_log.path must be a string when provided");
+      }
+
+      if (typeof input.path === "string" && input.path.trim().length === 0) {
+        return invalidToolCall("git_log.path must not be empty");
+      }
+
+      if (
+        typeof input.path === "string" &&
+        (input.path.length > MAX_ARGUMENT_CHARS || input.path.includes("\0"))
+      ) {
+        return invalidToolCall("git_log.path is invalid");
+      }
+
+      return {
+        ok: true,
+        call: {
+          type: "git_log",
+          ...(input.limit === undefined ? {} : { limit: input.limit }),
           ...(input.path === undefined ? {} : { path: input.path }),
         },
       };
