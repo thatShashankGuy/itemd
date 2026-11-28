@@ -37,23 +37,23 @@ export type SessionServiceOptions = {
 };
 
 export class SessionService {
-  private readonly retentionLimit: number;
-  private readonly store: SessionStore;
+  readonly #retentionLimit: number;
+  readonly #store: SessionStore;
 
   constructor(
     store: SessionStore,
     options: SessionServiceOptions = {},
   ) {
-    this.store = store;
-    this.retentionLimit = Math.max(
+    this.#store = store;
+    this.#retentionLimit = Math.max(
       1,
       Math.floor(options.retentionLimit ?? DEFAULT_SESSION_RETENTION),
     );
   }
 
   createSession(workspaceRoot: string): SessionContext {
-    const session = this.store.createSession(workspaceRoot);
-    this.store.pruneSessions(this.retentionLimit);
+    const session = this.#store.createSession(workspaceRoot);
+    this.#store.pruneSessions(this.#retentionLimit);
     return { session, messages: [] };
   }
 
@@ -61,7 +61,7 @@ export class SessionService {
     sessionId: string,
     workspaceRoot: string,
   ): ResumeSessionResult {
-    const session = this.store.getSession(sessionId);
+    const session = this.#store.getSession(sessionId);
 
     if (session === null) {
       return serviceError(
@@ -77,7 +77,7 @@ export class SessionService {
       );
     }
 
-    const messages = this.store.getMessages(sessionId);
+    const messages = this.#store.getMessages(sessionId);
 
     if (messages === null) {
       return serviceError(
@@ -90,12 +90,12 @@ export class SessionService {
   }
 
   listSessions(limit = DEFAULT_SESSION_RETENTION): Session[] {
-    return this.store.listSessions(limit);
+    return this.#store.listSessions(limit);
   }
 
   appendMessage(sessionId: string, message: ModelMessage): SessionContext {
     try {
-      this.store.appendMessage(sessionId, message);
+      this.#store.appendMessage(sessionId, message);
     } catch (error: unknown) {
       if (
         error instanceof SessionStoreError &&
@@ -110,9 +110,9 @@ export class SessionService {
       throw error;
     }
 
-    this.store.pruneSessions(this.retentionLimit);
-    const session = this.store.getSession(sessionId);
-    const messages = this.store.getMessages(sessionId);
+    this.#store.pruneSessions(this.#retentionLimit);
+    const session = this.#store.getSession(sessionId);
+    const messages = this.#store.getMessages(sessionId);
 
     if (session === null || messages === null) {
       throw new SessionStoreError(
@@ -125,10 +125,10 @@ export class SessionService {
   }
 
   deleteSession(sessionId: string): boolean {
-    return this.store.deleteSession(sessionId);
+    return this.#store.deleteSession(sessionId);
   }
 
   close(): void {
-    this.store.close();
+    this.#store.close();
   }
 }

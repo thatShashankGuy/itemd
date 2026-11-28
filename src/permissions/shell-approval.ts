@@ -23,11 +23,11 @@ function commandKey(call: Extract<ToolCall, { type: "shell" }>): string {
 
 /** Keeps exact user-approved commands for the lifetime of one harness process. */
 export class ShellApprovalController {
-  private readonly allowedCommands = new Set<string>();
-  private readonly handler: ShellApprovalHandler;
+  readonly #allowedCommands = new Set<string>();
+  readonly #handler: ShellApprovalHandler;
 
   constructor(handler: ShellApprovalHandler) {
-    this.handler = handler;
+    this.#handler = handler;
   }
 
   async authorize(
@@ -40,7 +40,7 @@ export class ShellApprovalController {
 
     const key = commandKey(request.call);
 
-    if (this.allowedCommands.has(key)) {
+    if (this.#allowedCommands.has(key)) {
       return true;
     }
 
@@ -62,7 +62,7 @@ export class ShellApprovalController {
 
       signal?.addEventListener("abort", onAbort, { once: true });
       Promise.resolve()
-        .then(() => this.handler(request, signal))
+        .then(() => this.#handler(request, signal))
         .then(finish, () => finish("deny"));
     });
 
@@ -71,7 +71,7 @@ export class ShellApprovalController {
     }
 
     if (decision === "always") {
-      this.allowedCommands.add(key);
+      this.#allowedCommands.add(key);
     }
 
     return decision !== "deny";

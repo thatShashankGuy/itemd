@@ -46,18 +46,18 @@ class MaskableOutput extends Writable {
 
 export class TerminalTuiIO implements TuiIO {
   interrupted = false;
-  private readonly maskedOutput = new MaskableOutput();
-  private readonly readline = createInterface({
+  readonly #maskedOutput = new MaskableOutput();
+  readonly #readline = createInterface({
     input,
-    output: this.maskedOutput,
+    output: this.#maskedOutput,
     terminal: true,
   });
 
   constructor() {
-    this.readline.on("SIGINT", () => {
+    this.#readline.on("SIGINT", () => {
       this.interrupted = true;
       output.write("\n");
-      this.readline.close();
+      this.#readline.close();
     });
   }
 
@@ -71,16 +71,16 @@ export class TerminalTuiIO implements TuiIO {
 
     try {
       if (!options.masked) {
-        return await this.readline.question(prompt);
+        return await this.#readline.question(prompt);
       }
 
       output.write(prompt);
-      this.maskedOutput.masked = true;
+      this.#maskedOutput.masked = true;
 
       try {
-        return await this.readline.question("");
+        return await this.#readline.question("");
       } finally {
-        this.maskedOutput.masked = false;
+        this.#maskedOutput.masked = false;
 
         if (!this.interrupted) {
           output.write("\n");
@@ -100,7 +100,7 @@ export class TerminalTuiIO implements TuiIO {
   }
 
   close(): void {
-    this.readline.close();
+    this.#readline.close();
   }
 }
 

@@ -258,20 +258,20 @@ export async function openSessionStore(
 }
 
 export class SessionStore {
-  private closed = false;
-  private readonly database: DatabaseSync;
-  private readonly clock: () => Date;
+  #closed = false;
+  readonly #database: DatabaseSync;
+  readonly #clock: () => Date;
 
   constructor(
     database: DatabaseSync,
     clock: () => Date = () => new Date(),
   ) {
-    this.database = database;
-    this.clock = clock;
+    this.#database = database;
+    this.#clock = clock;
   }
 
-  createSession(workspaceRoot: string, now = this.clock()): Session {
-    this.assertOpen();
+  createSession(workspaceRoot: string, now = this.#clock()): Session {
+    this.#assertOpen();
     const session: Session = {
       id: randomUUID(),
       workspaceRoot,
@@ -279,7 +279,7 @@ export class SessionStore {
       updatedAt: toIsoTimestamp(now),
     };
 
-    this.database
+    this.#database
       .prepare(
         `INSERT INTO sessions (id, workspace_root, created_at, updated_at)
          VALUES (?, ?, ?, ?)`,
@@ -295,8 +295,8 @@ export class SessionStore {
   }
 
   getSession(sessionId: string): Session | null {
-    this.assertOpen();
-    const row = this.database
+    this.#assertOpen();
+    const row = this.#database
       .prepare(
         `SELECT id, workspace_root, created_at, updated_at
          FROM sessions WHERE id = ?`,
@@ -307,10 +307,10 @@ export class SessionStore {
   }
 
   listSessions(limit = DEFAULT_SESSION_LIMIT): Session[] {
-    this.assertOpen();
+    this.#assertOpen();
     const safeLimit = Math.max(0, Math.floor(limit));
 
-    return this.database
+    return this.#database
       .prepare(
         `SELECT id, workspace_root, created_at, updated_at
          FROM sessions
@@ -324,9 +324,9 @@ export class SessionStore {
   appendMessage(
     sessionId: string,
     message: ModelMessage,
-    now = this.clock(),
+    now = this.#clock(),
   ): void {
-    this.assertOpen();
+    this.#assertOpen();
 
     if (this.getSession(sessionId) === null) {
       throw new SessionStoreError(
@@ -338,33 +338,33 @@ export class SessionStore {
     const createdAt = toIsoTimestamp(now);
     const messageJson = JSON.stringify(parseModelMessage(message));
 
-    this.database.exec("BEGIN");
+    this.#database.exec("BEGIN");
     try {
-      this.database
+      this.#database
         .prepare(
           `INSERT INTO messages
              (session_id, role, message_json, created_at)
            VALUES (?, ?, ?, ?)`,
         )
         .run(sessionId, message.role, messageJson, createdAt);
-      this.database
+      this.#database
         .prepare("UPDATE sessions SET updated_at = ? WHERE id = ?")
         .run(createdAt, sessionId);
-      this.database.exec("COMMIT");
+      this.#database.exec("COMMIT");
     } catch (error: unknown) {
-      this.database.exec("ROLLBACK");
+      this.#database.exec("ROLLBACK");
       throw error;
     }
   }
 
   getMessages(sessionId: string): ModelMessage[] | null {
-    this.assertOpen();
+    this.#assertOpen();
 
     if (this.getSession(sessionId) === null) {
       return null;
     }
 
-    return this.database
+    return this.#database
       .prepare(
         `SELECT id, session_id, role, message_json, created_at
          FROM messages WHERE session_id = ? ORDER BY id ASC`,
@@ -374,17 +374,17 @@ export class SessionStore {
   }
 
   deleteSession(sessionId: string): boolean {
-    this.assertOpen();
-    const result = this.database
+    this.#assertOpen();
+    const result = this.#database
       .prepare("DELETE FROM sessions WHERE id = ?")
       .run(sessionId);
     return Number(result.changes) > 0;
   }
 
   pruneSessions(keep = DEFAULT_SESSION_LIMIT): number {
-    this.assertOpen();
+    this.#assertOpen();
     const safeKeep = Math.max(0, Math.floor(keep));
-    const result = this.database
+    const result = this.#database
       .prepare(
         `DELETE FROM sessions
          WHERE id NOT IN (
@@ -398,16 +398,16 @@ export class SessionStore {
   }
 
   close(): void {
-    if (this.closed) {
+    if (this.#closed) {
       return;
     }
 
-    this.closed = true;
-    this.database.close();
+    this.#closed = true;
+    this.#database.close();
   }
 
-  private assertOpen(): void {
-    if (this.closed) {
+  #assertOpen(): void {
+    if (this.#closed) {
       throw new SessionStoreError("STORE_CLOSED", "Session store is closed");
     }
   }
