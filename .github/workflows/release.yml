@@ -91,9 +91,34 @@ jobs:
           bun-version: 1.4.0
 
       - name: Stage Linux node-pty assets
+        shell: bash
         run: |
+          set -euo pipefail
+
+          stage_asset() {
+            local asset="$1"
+            shift
+            local candidate
+            for candidate in "$@"; do
+              if [[ -f "$candidate" ]]; then
+                cp "$candidate" "prebuilds/linux-x64/$asset"
+                echo "Staged Linux node-pty asset $asset from $candidate"
+                return 0
+              fi
+            done
+
+            echo "Missing required Linux node-pty asset: $asset" >&2
+            echo "Searched paths:" >&2
+            printf '  - %s\n' "$@" >&2
+            echo "Available files under node_modules/node-pty/{prebuilds,build}:" >&2
+            find node_modules/node-pty/prebuilds node_modules/node-pty/build -maxdepth 3 2>/dev/null >&2 || true
+            exit 1
+          }
+
           mkdir -p prebuilds/linux-x64
-          cp node_modules/node-pty/build/Release/pty.node prebuilds/linux-x64/pty.node
+          stage_asset "pty.node" \
+            "node_modules/node-pty/prebuilds/linux-x64/pty.node" \
+            "node_modules/node-pty/build/Release/pty.node"
           test -f prebuilds/linux-x64/pty.node
 
       - name: Build binary
@@ -134,10 +159,37 @@ jobs:
           bun-version: 1.4.0
 
       - name: Stage macOS node-pty assets
+        shell: bash
         run: |
+          set -euo pipefail
+
+          stage_asset() {
+            local asset="$1"
+            shift
+            local candidate
+            for candidate in "$@"; do
+              if [[ -f "$candidate" ]]; then
+                cp "$candidate" "prebuilds/darwin-arm64/$asset"
+                echo "Staged macOS node-pty asset $asset from $candidate"
+                return 0
+              fi
+            done
+
+            echo "Missing required macOS node-pty asset: $asset" >&2
+            echo "Searched paths:" >&2
+            printf '  - %s\n' "$@" >&2
+            echo "Available files under node_modules/node-pty/{prebuilds,build}:" >&2
+            find node_modules/node-pty/prebuilds node_modules/node-pty/build -maxdepth 3 2>/dev/null >&2 || true
+            exit 1
+          }
+
           mkdir -p prebuilds/darwin-arm64
-          cp node_modules/node-pty/prebuilds/darwin-arm64/pty.node prebuilds/darwin-arm64/pty.node
-          cp node_modules/node-pty/prebuilds/darwin-arm64/spawn-helper prebuilds/darwin-arm64/spawn-helper
+          stage_asset "pty.node" \
+            "node_modules/node-pty/prebuilds/darwin-arm64/pty.node" \
+            "node_modules/node-pty/build/Release/pty.node"
+          stage_asset "spawn-helper" \
+            "node_modules/node-pty/prebuilds/darwin-arm64/spawn-helper" \
+            "node_modules/node-pty/build/Release/spawn-helper"
           chmod +x prebuilds/darwin-arm64/spawn-helper
           test -f prebuilds/darwin-arm64/pty.node
           test -x prebuilds/darwin-arm64/spawn-helper
@@ -182,9 +234,19 @@ jobs:
       - name: Stage Windows node-pty assets
         shell: pwsh
         run: |
+          $candidates = @(
+            "node_modules/node-pty/prebuilds/win32-x64",
+            "node_modules/node-pty/build/Release"
+          )
+          $sourceDir = $candidates | Where-Object { Test-Path (Join-Path $_ "pty.node") } | Select-Object -First 1
+          if (-not $sourceDir) {
+            $searched = $candidates -join ", "
+            throw "Missing required Windows node-pty asset pty.node. Searched: $searched"
+          }
           New-Item -ItemType Directory -Force -Path prebuilds/win32-x64 | Out-Null
-          Copy-Item -Path node_modules/node-pty/prebuilds/win32-x64/* -Destination prebuilds/win32-x64 -Recurse -Force
-          if (-not (Test-Path prebuilds/win32-x64/pty.node)) { throw "node-pty pty.node was not staged" }
+          Copy-Item -Path (Join-Path $sourceDir "*") -Destination prebuilds/win32-x64 -Recurse -Force
+          Write-Host "Staged Windows node-pty assets from $sourceDir"
+          if (-not (Test-Path prebuilds/win32-x64/pty.node)) { throw "node-pty pty.node was not staged from $sourceDir" }
 
       - name: Build binary
         shell: pwsh
