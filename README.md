@@ -205,12 +205,12 @@ model, credentials, and agent state are unchanged.
 ### Contextual tips
 
 While an agent task is running, OpenTUI and the web interface show concise,
-local tips in a transient status area outside the transcript. Tips rotate on a
-bounded timer (`2s` initial delay, `10s` rotation interval), avoid repeating
-within the same session, and automatically hide whenever an approval prompt,
-error, picker, configuration menu, setup flow, command palette, or replay is
-active. Tips are never stored in session history, written to traces, or sent to
-the model.
+local tips in a transient status area outside the transcript. The first tip
+appears as soon as a task starts and rotates on a bounded `18s` interval,
+avoiding repeats within the same session and hiding automatically whenever an
+approval prompt, error, picker, configuration menu, setup flow, command
+palette, or replay is active. Tips are never stored in session history,
+written to traces, or sent to the model.
 
 Initial tip catalog (`src/ui/tips.ts`):
 

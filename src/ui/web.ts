@@ -239,7 +239,7 @@ function pageHtml(token: string): string {
     .entry.error .label { color: var(--error); }
     .entry.reasoning { color: var(--muted); }
     .activity { min-height: 1.8rem; padding: .35rem 1rem; color: var(--muted); background: var(--panel); }
-    .tip { padding: .3rem 1rem; color: var(--muted); background: var(--panel); font-size: .92em; border-top: 1px solid rgb(139 148 158 / .2); }
+    .tip { padding: .35rem 1rem; color: var(--text); background: var(--panel); font-size: .92em; border-top: 1px solid rgb(139 148 158 / .2); border-left: 3px solid var(--accent); }
     .approval { padding: .75rem 1rem; color: var(--warning); background: var(--panel); white-space: pre-wrap; }
     .composer { min-height: 20vh; display: grid; grid-template-columns: minmax(0, 1fr) auto; grid-template-rows: auto minmax(0, 1fr); gap: .5rem; padding: .6rem .75rem; background: var(--panel); }
     .composer textarea, select { width: 100%; min-width: 0; border: 0; border-radius: 4px; padding: .55rem; color: var(--text); background: var(--bg); outline: 0; }
