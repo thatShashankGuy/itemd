@@ -64,6 +64,7 @@ export type ToolError = {
     | "DIRECTORY_READ_FAILED"
     | "SEARCH_FAILED"
     | "COMMAND_FAILED"
+    | "SPAWN_FAILED"
     | "COMMAND_DENIED"
     | "COMMAND_APPROVAL_REQUIRED"
     | "COMMAND_CANCELLED"

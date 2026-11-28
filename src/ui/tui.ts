@@ -47,6 +47,10 @@ import {
   executePrefixedShellCommand,
   formatShellResult,
 } from "./shell.ts";
+import {
+  collectConfigurationSecrets,
+  formatToolFinished,
+} from "./tool-presentation.ts";
 import type { EditorComposerOptions } from "./editor.ts";
 
 export {
@@ -681,6 +685,7 @@ export async function runTui(
             streamedOutputOpen = false;
           }
         };
+        const secrets = collectConfigurationSecrets(active.configuration);
         const result = await runAgent(
           line,
           active.adapter,
@@ -729,10 +734,8 @@ export async function runTui(
 
               if (event.type === "tool_finished") {
                 closeStreamOutput();
-                writeLine(
-                  io,
-                  `tool  ${event.toolName} ${event.result.ok ? "completed" : "failed"}`,
-                );
+                const presentation = formatToolFinished(event, { secrets });
+                writeLine(io, `tool  ${presentation.transcriptMessage}`);
                 return;
               }
 

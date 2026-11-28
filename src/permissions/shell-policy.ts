@@ -33,6 +33,7 @@ function denyCommand(message: string): PolicyResult {
     error: {
       code: "COMMAND_DENIED",
       message,
+      details: { source: "policy" },
     },
   };
 }

@@ -1,6 +1,6 @@
 {
   "name": "itemd",
-  "version": "0.1.10",
+  "version": "0.1.11",
   "description": "An explicit, replayable TypeScript coding-agent harness.",
   "main": "main.ts",
   "scripts": {

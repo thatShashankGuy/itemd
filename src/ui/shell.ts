@@ -43,7 +43,9 @@ export async function executePrefixedShellCommand(
         ? "COMMAND_CANCELLED"
         : result.timedOut
           ? "COMMAND_TIMED_OUT"
-          : "COMMAND_FAILED",
+          : result.error?.code === "SPAWN_FAILED"
+            ? "SPAWN_FAILED"
+            : "COMMAND_FAILED",
       message: result.cancelled
         ? "Command cancelled"
         : result.timedOut
