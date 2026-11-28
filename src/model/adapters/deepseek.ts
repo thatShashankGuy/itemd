@@ -5,6 +5,7 @@ import type {
   ModelCallResult,
   ModelCallOptions,
   ModelMessage,
+  ModelStopReason,
   ModelStreamEvent,
   ModelToolRequest,
   ToolAction,
@@ -30,7 +31,7 @@ required. The harness may ask the user for approval before execution.
 If a tool fails, inspect its structured error, exit code, stderr, and output;
 explain the root cause in the final answer and choose a recovery action when
 one is available.
-When the task is complete, respond with DONE: followed by a concise summary.
+When the task is complete or no tools are needed, respond directly with a concise final answer.
 Do not claim that a tool ran unless its result appears in the conversation.
 `.trim();
 
@@ -274,6 +275,36 @@ function getFirstChoiceMessage(
   return isRecord(firstChoice) ? firstChoice.message : undefined;
 }
 
+function getFirstChoiceFinishReason(
+  response: Record<string, unknown>,
+): unknown {
+  if (!Array.isArray(response.choices)) {
+    return undefined;
+  }
+
+  const firstChoice = response.choices[0];
+
+  return isRecord(firstChoice) ? firstChoice.finish_reason : undefined;
+}
+
+function normalizeFinishReason(
+  finishReason: unknown,
+): ModelStopReason | undefined {
+  if (finishReason === "stop") {
+    return "end_turn";
+  }
+
+  if (finishReason === "length") {
+    return "max_tokens";
+  }
+
+  if (finishReason === "content_filter") {
+    return "refusal";
+  }
+
+  return undefined;
+}
+
 export function parseModelResponse(response: unknown): ModelCallResult {
   if (!isRecord(response)) {
     return invalidModelResponse("Model response must be an object");
@@ -399,10 +430,18 @@ export function parseModelResponse(response: unknown): ModelCallResult {
     );
   }
 
+  const stopReason = normalizeFinishReason(
+    getFirstChoiceFinishReason(response),
+  );
+
   return {
     ok: true,
     message,
-    action: { type: "final", text },
+    action: {
+      type: "final",
+      text,
+      ...(stopReason === undefined ? {} : { stopReason }),
+    },
   };
 }
 
@@ -481,6 +520,7 @@ type StreamToolCall = {
 type StreamDelta = {
   content?: string;
   reasoning?: string;
+  finishReason?: string;
   toolCalls?: Array<{
     index: number;
     id?: string;
@@ -496,12 +536,21 @@ function parseStreamDelta(value: unknown): StreamDelta {
 
   const choice = value.choices[0];
 
-  if (!isRecord(choice) || !isRecord(choice.delta)) {
+  if (!isRecord(choice)) {
     return {};
   }
 
-  const delta = choice.delta;
   const parsed: StreamDelta = {};
+
+  if (typeof choice.finish_reason === "string") {
+    parsed.finishReason = choice.finish_reason;
+  }
+
+  if (!isRecord(choice.delta)) {
+    return parsed;
+  }
+
+  const delta = choice.delta;
 
   if (typeof delta.content === "string") {
     parsed.content = delta.content;
@@ -569,6 +618,7 @@ async function* parseDeepSeekStream(
   let content = "";
   let reasoning = "";
   let sawReasoning = false;
+  let finishReason: string | undefined;
   let streamError: ModelStreamEvent | undefined;
   const toolCalls = new Map<number, StreamToolCall>();
 
@@ -597,6 +647,10 @@ async function* parseDeepSeekStream(
     }
 
     const delta = parseStreamDelta(parsed);
+
+    if (delta.finishReason !== undefined) {
+      finishReason = delta.finishReason;
+    }
 
     if (delta.content !== undefined) {
       content += delta.content;
@@ -665,6 +719,7 @@ async function* parseDeepSeekStream(
   const result = parseModelResponse({
     choices: [
       {
+        ...(finishReason === undefined ? {} : { finish_reason: finishReason }),
         message: {
           role: "assistant",
           content: content.length === 0 ? null : content,

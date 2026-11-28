@@ -14,6 +14,7 @@ import { afterEach, describe, expect, test } from "vitest";
 import { parseModelResponse } from "../src/model/adapters/deepseek.ts";
 import {
   createTraceWriter,
+  formatReplayEvent,
   listTraces,
   replayTrace,
   writeTraceEvent,
@@ -117,6 +118,34 @@ describe("DeepSeek response parsing", () => {
     if (!result.ok) {
       expect(result.error.code).toBe("INVALID_MODEL_RESPONSE");
     }
+  });
+
+  test("normalizes DeepSeek finish_reason into provider-neutral stopReason", () => {
+    const truncated = parseModelResponse({
+      choices: [
+        {
+          finish_reason: "length",
+          message: { role: "assistant", content: "Partial reply" },
+        },
+      ],
+    });
+    expect(truncated).toMatchObject({
+      ok: true,
+      action: { type: "final", text: "Partial reply", stopReason: "max_tokens" },
+    });
+
+    const completed = parseModelResponse({
+      choices: [
+        {
+          finish_reason: "stop",
+          message: { role: "assistant", content: "All done" },
+        },
+      ],
+    });
+    expect(completed).toMatchObject({
+      ok: true,
+      action: { type: "final", text: "All done", stopReason: "end_turn" },
+    });
   });
 });
 
@@ -317,5 +346,37 @@ describe("trace replay", () => {
         message: "Trace resolves outside the trace directory",
       },
     });
+  });
+
+  test("formats run_start mode and harness_message events in replay output", () => {
+    const startText = formatReplayEvent(
+      {
+        type: "run_start",
+        task: "whats up my dawg ?",
+        mode: "direct",
+        provider: "deepseek",
+        model: "deepseek-flash",
+        effort: "high",
+        maxSteps: 100,
+      },
+      false,
+    );
+    expect(startText).toContain("task: whats up my dawg ?");
+    expect(startText).toContain("mode: direct");
+
+    const harnessText = formatReplayEvent(
+      {
+        type: "harness_message",
+        step: 1,
+        reason: "max_tokens",
+        message: {
+          role: "user",
+          content: "Your previous response was cut off by the token limit.",
+        },
+      },
+      false,
+    );
+    expect(harnessText).toContain("step 1 • harness message (max_tokens)");
+    expect(harnessText).toContain("cut off by the token limit");
   });
 });

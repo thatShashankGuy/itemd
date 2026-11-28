@@ -20,11 +20,16 @@ export function createToolResultMessage(
   };
 }
 
-export function createContinueMessage(): ModelMessage {
+export type ContinuationReason = "empty_response" | "max_tokens";
+
+export function createContinueMessage(
+  reason: ContinuationReason = "empty_response",
+): ModelMessage {
   return {
     role: "user",
     content:
-      "Continue working. Request tools if more work is needed. " +
-      "If the task is complete, reply with DONE: followed by a concise summary",
+      reason === "max_tokens"
+        ? "Your previous response was cut off by the token limit. Continue from where you stopped and finish your response concisely."
+        : "Your previous response was empty. Provide your final answer or request the next required tool.",
   };
 }
