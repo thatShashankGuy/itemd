@@ -38,5 +38,7 @@ describe("TUI slash commands", () => {
     expect(help).toContain("/resume [session-id]");
     expect(help).toContain("/theme [dark|light]");
     expect(help).toContain("Switch between dark and light terminal themes");
+    expect(help).toContain("/tips [on|off]");
+    expect(help).toContain("Toggle contextual tips while itemd is working");
   });
 });

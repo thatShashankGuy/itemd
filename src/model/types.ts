@@ -13,6 +13,7 @@ export type InteractionMode = "direct" | "agent";
 
 export type ModelCallOptions = {
   interactionMode: InteractionMode;
+  debug?: boolean;
 };
 
 export type ModelMessage =
@@ -32,9 +33,11 @@ export type ToolAction = {
   call: unknown;
 };
 
+export type ModelStopReason = "end_turn" | "max_tokens" | "refusal";
+
 export type ModelAction =
   | { type: "tool_calls"; calls: ToolAction[] }
-  | { type: "final"; text: string };
+  | { type: "final"; text: string; stopReason?: ModelStopReason };
 
 export type ModelError = {
   code: "MODEL_REQUEST_FAILED" | "INVALID_MODEL_RESPONSE";
@@ -48,8 +51,13 @@ export type ModelCallResult =
       ok: true;
       action: ModelAction;
       message: Extract<ModelMessage, { role: "assistant" }>;
+      rawResponse?: unknown;
     }
-  | { ok: false; error: ModelError };
+  | {
+      ok: false;
+      error: ModelError;
+      rawResponse?: unknown;
+    };
 
 export type ModelStreamEvent =
   | { type: "text_delta"; text: string }

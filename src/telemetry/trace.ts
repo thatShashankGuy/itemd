@@ -18,6 +18,7 @@ import type {
   ProviderId,
   ReasoningEffort,
 } from "../model/contracts.ts";
+import type { ContinuationReason } from "../model/history.ts";
 import { getErrorMessage, isRecord } from "../shared/runtime.ts";
 import type { ToolResult } from "../tools/contracts.ts";
 import { isInsideWorkspace } from "../workspace/files.ts";
@@ -35,6 +36,7 @@ type TraceEvent =
       model: string;
       effort: ReasoningEffort;
       mode: InteractionMode;
+      debug?: boolean;
       maxSteps: number;
     }
   | {
@@ -59,6 +61,13 @@ type TraceEvent =
       step: number;
       phase: "waiting_for_approval" | "executing_tool";
       message: string;
+    }
+  | {
+      type: "harness_message";
+      timestamp: string;
+      step: number;
+      reason: ContinuationReason;
+      message: ModelMessage;
     }
   | {
       type: "run_end";
@@ -209,6 +218,123 @@ export async function listTraces(
       },
     };
   }
+}
+
+const MAX_REPLAY_EVENT_CHARS = 20_000;
+
+function formatReplayJson(value: unknown): string {
+  try {
+    return JSON.stringify(value, null, 2) ?? String(value);
+  } catch {
+    return String(value);
+  }
+}
+
+function trimReplayText(value: string): string {
+  return value.length <= MAX_REPLAY_EVENT_CHARS
+    ? value
+    : `${value.slice(0, MAX_REPLAY_EVENT_CHARS)}\n[…replay event truncated]`;
+}
+
+export function formatReplayEvent(
+  event: unknown,
+  includeReasoning: boolean,
+): string {
+  if (!isRecord(event) || typeof event.type !== "string") {
+    return trimReplayText(formatReplayJson(event));
+  }
+
+  if (event.type === "run_start") {
+    return [
+      `task: ${typeof event.task === "string" ? event.task : "unknown"}`,
+      `mode: ${typeof event.mode === "string" ? event.mode : "unknown"}`,
+      `model: ${String(event.provider ?? "unknown")} / ${String(event.model ?? "unknown")} (${String(event.effort ?? "unknown")})`,
+      `step limit: ${String(event.maxSteps ?? "unknown")}`,
+    ].join("\n");
+  }
+
+  if (event.type === "model_call") {
+    const result = isRecord(event.result) ? event.result : undefined;
+    const message =
+      result !== undefined && isRecord(result.message)
+        ? result.message
+        : undefined;
+    const lines = [
+      `step ${String(event.step ?? "?")} • model call • ${String(event.durationMs ?? "?")}ms`,
+    ];
+
+    if (message !== undefined && typeof message.reasoning === "string") {
+      lines.push(
+        includeReasoning
+          ? `reasoning:\n${message.reasoning}`
+          : "reasoning hidden — use /reasoning on to show it",
+      );
+    }
+
+    const action = result !== undefined && isRecord(result.action)
+      ? result.action
+      : undefined;
+
+    if (action?.type === "final" && typeof action.text === "string") {
+      if (
+        typeof action.stopReason === "string" &&
+        action.stopReason !== "end_turn"
+      ) {
+        lines.push(`stop reason: ${action.stopReason}`);
+      }
+      lines.push(`response:\n${action.text}`);
+    } else if (action?.type === "tool_calls" && Array.isArray(action.calls)) {
+      const names = action.calls
+        .filter(isRecord)
+        .map((call) => String(call.name ?? "unknown"))
+        .join(", ");
+      lines.push(`tools requested: ${names || "unknown"}`);
+    }
+
+    if (
+      result !== undefined &&
+      "rawResponse" in result &&
+      result.rawResponse !== undefined
+    ) {
+      lines.push(`raw response:\n${formatReplayJson(result.rawResponse)}`);
+    }
+
+    return trimReplayText(lines.join("\n"));
+  }
+
+  if (event.type === "tool_call") {
+    const request = isRecord(event.request) ? event.request : undefined;
+    return trimReplayText(
+      [
+        `step ${String(event.step ?? "?")} • tool call • ${String(event.durationMs ?? "?")}ms`,
+        `tool: ${String(request?.type ?? request?.name ?? "unknown")}`,
+        `result:\n${formatReplayJson(event.result)}`,
+      ].join("\n"),
+    );
+  }
+
+  if (event.type === "activity") {
+    return `step ${String(event.step ?? "?")} • ${String(event.phase ?? "activity")} • ${String(event.message ?? "")}`;
+  }
+
+  if (event.type === "harness_message") {
+    const message = isRecord(event.message) ? event.message : undefined;
+    const content = typeof message?.content === "string"
+      ? message.content
+      : formatReplayJson(event.message);
+    return trimReplayText(
+      [
+        `step ${String(event.step ?? "?")} • harness message (${String(event.reason ?? "continuation")})`,
+        content,
+      ].join("\n"),
+    );
+  }
+
+  if (event.type === "run_end") {
+    return trimReplayText(`run complete\n${formatReplayJson(event.result)}`);
+  }
+
+  return trimReplayText(formatReplayJson(event));
 }
 
 export async function replayTrace(

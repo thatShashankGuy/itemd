@@ -35,6 +35,7 @@ function printHelp(): void {
       "  itemd --sessions  List the 10 most recent sessions",
       "  itemd --resume <session-id>  Resume a saved session",
       "  itemd --auto      Execute approved shell-policy commands without prompts",
+      "  itemd --debug     Log redacted raw model API responses to traces",
       "  itemd --help      Show this help",
       "  itemd --version   Show the installed version",
       "  itemd --update    Update to the latest release",
@@ -50,12 +51,18 @@ function parseTuiOptions(args: string[]): RunTuiOptions | null {
 
   let resumeSessionId: string | undefined;
   let shellMode: RunTuiOptions["shellMode"];
+  let debug = false;
 
   for (let index = 0; index < args.length; index += 1) {
     const argument = args[index];
 
     if (argument === "--auto") {
       shellMode = "auto";
+      continue;
+    }
+
+    if (argument === "--debug") {
+      debug = true;
       continue;
     }
 
@@ -77,7 +84,31 @@ function parseTuiOptions(args: string[]): RunTuiOptions | null {
   return {
     ...(resumeSessionId === undefined ? {} : { resumeSessionId }),
     ...(shellMode === undefined ? {} : { shellMode }),
+    ...(debug ? { debug: true } : {}),
   };
+}
+
+function parseWebOptions(args: string[]): { debug: boolean } | null {
+  if (!args.includes("--web")) {
+    return null;
+  }
+
+  let debug = false;
+
+  for (const argument of args) {
+    if (argument === "--web") {
+      continue;
+    }
+
+    if (argument === "--debug") {
+      debug = true;
+      continue;
+    }
+
+    return null;
+  }
+
+  return { debug };
 }
 
 async function listSessions(): Promise<void> {
@@ -105,6 +136,7 @@ async function listSessions(): Promise<void> {
 if (import.meta.main) {
   const args = process.argv.slice(2);
   const command = args[0];
+  const webOptions = parseWebOptions(args);
   const tuiOptions = parseTuiOptions(args);
 
   if (args.length === 1 && (command === "--version" || command === "-V")) {
@@ -123,9 +155,12 @@ if (import.meta.main) {
     if (!result.ok) {
       process.exitCode = 1;
     }
-  } else if (args.length === 1 && command === "--web") {
+  } else if (webOptions !== null) {
     try {
-      await runWeb({ workspaceRoot: await realpath(process.cwd()) });
+      await runWeb({
+        workspaceRoot: await realpath(process.cwd()),
+        ...(webOptions.debug ? { debug: true } : {}),
+      });
     } catch (error: unknown) {
       console.error(`[web error] ${getErrorMessage(error)}`);
       process.exitCode = 1;

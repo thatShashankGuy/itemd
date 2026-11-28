@@ -5,6 +5,7 @@ import type {
   ModelCallResult,
   ModelCallOptions,
   ModelMessage,
+  ModelStopReason,
   ModelStreamEvent,
   ModelToolRequest,
   ToolAction,
@@ -12,6 +13,7 @@ import type {
 
 const MODEL_TIMEOUT_MS = 60_000;
 const MAX_MODEL_ERROR_CHARS = 4_000;
+const MAX_DEBUG_STREAM_CHUNKS = 500;
 const ENDPOINT = "https://api.deepseek.com/chat/completions";
 
 const SYSTEM_PROMPT = `
@@ -30,7 +32,7 @@ required. The harness may ask the user for approval before execution.
 If a tool fails, inspect its structured error, exit code, stderr, and output;
 explain the root cause in the final answer and choose a recovery action when
 one is available.
-When the task is complete, respond with DONE: followed by a concise summary.
+When the task is complete or no tools are needed, respond directly with a concise final answer.
 Do not claim that a tool ran unless its result appears in the conversation.
 `.trim();
 
@@ -274,6 +276,36 @@ function getFirstChoiceMessage(
   return isRecord(firstChoice) ? firstChoice.message : undefined;
 }
 
+function getFirstChoiceFinishReason(
+  response: Record<string, unknown>,
+): unknown {
+  if (!Array.isArray(response.choices)) {
+    return undefined;
+  }
+
+  const firstChoice = response.choices[0];
+
+  return isRecord(firstChoice) ? firstChoice.finish_reason : undefined;
+}
+
+function normalizeFinishReason(
+  finishReason: unknown,
+): ModelStopReason | undefined {
+  if (finishReason === "stop") {
+    return "end_turn";
+  }
+
+  if (finishReason === "length") {
+    return "max_tokens";
+  }
+
+  if (finishReason === "content_filter") {
+    return "refusal";
+  }
+
+  return undefined;
+}
+
 export function parseModelResponse(response: unknown): ModelCallResult {
   if (!isRecord(response)) {
     return invalidModelResponse("Model response must be an object");
@@ -399,10 +431,18 @@ export function parseModelResponse(response: unknown): ModelCallResult {
     );
   }
 
+  const stopReason = normalizeFinishReason(
+    getFirstChoiceFinishReason(response),
+  );
+
   return {
     ok: true,
     message,
-    action: { type: "final", text },
+    action: {
+      type: "final",
+      text,
+      ...(stopReason === undefined ? {} : { stopReason }),
+    },
   };
 }
 
@@ -444,6 +484,27 @@ function redactSecret(text: string, secret: string): string {
   return secret.length === 0 ? text : text.split(secret).join("[REDACTED]");
 }
 
+function redactValue(value: unknown, secret: string): unknown {
+  if (typeof value === "string") {
+    return redactSecret(value, secret);
+  }
+
+  if (Array.isArray(value)) {
+    return value.map((item) => redactValue(item, secret));
+  }
+
+  if (isRecord(value)) {
+    return Object.fromEntries(
+      Object.entries(value).map(([key, entry]) => [
+        key,
+        redactValue(entry, secret),
+      ]),
+    );
+  }
+
+  return value;
+}
+
 function requestBody(
   history: readonly ModelMessage[],
   model: string,
@@ -481,6 +542,7 @@ type StreamToolCall = {
 type StreamDelta = {
   content?: string;
   reasoning?: string;
+  finishReason?: string;
   toolCalls?: Array<{
     index: number;
     id?: string;
@@ -496,12 +558,21 @@ function parseStreamDelta(value: unknown): StreamDelta {
 
   const choice = value.choices[0];
 
-  if (!isRecord(choice) || !isRecord(choice.delta)) {
+  if (!isRecord(choice)) {
     return {};
   }
 
-  const delta = choice.delta;
   const parsed: StreamDelta = {};
+
+  if (typeof choice.finish_reason === "string") {
+    parsed.finishReason = choice.finish_reason;
+  }
+
+  if (!isRecord(choice.delta)) {
+    return parsed;
+  }
+
+  const delta = choice.delta;
 
   if (typeof delta.content === "string") {
     parsed.content = delta.content;
@@ -557,6 +628,7 @@ function streamFailure(
 async function* parseDeepSeekStream(
   response: Response,
   apiKey: string,
+  debug = false,
 ): AsyncGenerator<ModelStreamEvent> {
   if (response.body === null) {
     yield streamFailure("DeepSeek streaming response had no body");
@@ -569,8 +641,11 @@ async function* parseDeepSeekStream(
   let content = "";
   let reasoning = "";
   let sawReasoning = false;
+  let finishReason: string | undefined;
   let streamError: ModelStreamEvent | undefined;
   const toolCalls = new Map<number, StreamToolCall>();
+  const rawChunks: unknown[] = [];
+  let omittedChunks = 0;
 
   const consumeLine = function* (line: string): Generator<ModelStreamEvent> {
     if (!line.startsWith("data:")) {
@@ -596,7 +671,19 @@ async function* parseDeepSeekStream(
       return;
     }
 
+    if (debug) {
+      if (rawChunks.length < MAX_DEBUG_STREAM_CHUNKS) {
+        rawChunks.push(redactValue(parsed, apiKey));
+      } else {
+        omittedChunks += 1;
+      }
+    }
+
     const delta = parseStreamDelta(parsed);
+
+    if (delta.finishReason !== undefined) {
+      finishReason = delta.finishReason;
+    }
 
     if (delta.content !== undefined) {
       content += delta.content;
@@ -665,6 +752,7 @@ async function* parseDeepSeekStream(
   const result = parseModelResponse({
     choices: [
       {
+        ...(finishReason === undefined ? {} : { finish_reason: finishReason }),
         message: {
           role: "assistant",
           content: content.length === 0 ? null : content,
@@ -678,7 +766,20 @@ async function* parseDeepSeekStream(
   });
 
   if (result.ok) {
-    yield { type: "completed", result };
+    const rawResponse = debug
+      ? {
+          stream: true,
+          chunks: rawChunks,
+          ...(omittedChunks > 0 ? { truncated: true, omittedChunks } : {}),
+        }
+      : undefined;
+    yield {
+      type: "completed",
+      result: {
+        ...result,
+        ...(rawResponse === undefined ? {} : { rawResponse }),
+      },
+    };
   } else {
     yield { type: "failed", error: result.error };
   }
@@ -764,7 +865,16 @@ export function createDeepSeekAdapter(
           };
         }
 
-        return parseModelResponse(responseBody);
+        const parsed = parseModelResponse(responseBody);
+
+        if (callOptions?.debug === true) {
+          return {
+            ...parsed,
+            rawResponse: redactValue(responseBody, options.apiKey),
+          };
+        }
+
+        return parsed;
       } catch (error: unknown) {
         const message =
           error instanceof Error && error.name === "AbortError"
@@ -831,7 +941,11 @@ export function createDeepSeekAdapter(
           return;
         }
 
-        yield* parseDeepSeekStream(response, options.apiKey);
+        yield* parseDeepSeekStream(
+          response,
+          options.apiKey,
+          callOptions?.debug === true,
+        );
       } catch (error: unknown) {
         const message =
           error instanceof Error && error.name === "AbortError"

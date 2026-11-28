@@ -81,6 +81,11 @@ export const TUI_COMMANDS = [
     description: "Switch between dark and light terminal themes",
   },
   {
+    name: "/tips",
+    usage: "/tips [on|off]",
+    description: "Toggle contextual tips while itemd is working",
+  },
+  {
     name: "/exit",
     usage: "/exit",
     description: "Exit itemD",

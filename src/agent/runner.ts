@@ -27,12 +27,14 @@ import { getErrorMessage } from "../shared/runtime.ts";
 
 const MAX_AGENT_STEPS = 100;
 const DONE_PREFIX = "DONE:";
+const MAX_CONTINUATION_RETRIES = 2;
 
 export type { AgentRunResult } from "./types.ts";
 
 export type AgentRunOptions = {
   initialMessages?: readonly ModelMessage[];
   maxSteps?: number;
+  debug?: boolean;
   onMessage?: (message: ModelMessage) => void | Promise<void>;
   onRuntimeEvent?: AgentRuntimeEventHandler;
   signal?: AbortSignal;
@@ -46,16 +48,19 @@ export type AgentRunEvent = {
   text: string;
 };
 
-function getDoneAnswer(text: string): string | undefined {
+function extractFinalAnswer(text: string): string | undefined {
   const trimmed = text.trim();
 
-  if (!trimmed.startsWith(DONE_PREFIX)) {
+  if (trimmed.length === 0) {
     return undefined;
   }
 
-  const answer = trimmed.slice(DONE_PREFIX.length).trim();
+  if (trimmed.startsWith(DONE_PREFIX)) {
+    const answer = trimmed.slice(DONE_PREFIX.length).trim();
+    return answer.length > 0 ? answer : undefined;
+  }
 
-  return answer.length > 0 ? answer : undefined;
+  return trimmed;
 }
 
 async function finishAgentRun(
@@ -235,6 +240,7 @@ export async function runAgent(
     typeof options === "number" ? undefined : options.onMessage;
   const onRuntimeEvent =
     typeof options === "number" ? undefined : options.onRuntimeEvent;
+  const debug = typeof options === "number" ? false : options.debug === true;
   const interactionMode = selectInteractionMode(task);
   const messages: ModelMessage[] =
     typeof options === "number" || options.initialMessages === undefined
@@ -248,6 +254,7 @@ export async function runAgent(
     task,
     ...adapter.metadata,
     mode: interactionMode,
+    ...(debug ? { debug: true } : {}),
     maxSteps,
   });
 
@@ -264,6 +271,8 @@ export async function runAgent(
     return finishCancelledRun(trace, 0, onRuntimeEvent);
   }
 
+  let consecutiveContinuations = 0;
+
   for (let step = 1; step <= maxSteps; step += 1) {
     if (signal?.aborted) {
       return finishCancelledRun(trace, step - 1, onRuntimeEvent);
@@ -275,7 +284,10 @@ export async function runAgent(
       adapter,
       messages,
       signal,
-      { interactionMode },
+      {
+        interactionMode,
+        ...(debug ? { debug: true } : {}),
+      },
       step,
       trace.id,
       onRuntimeEvent,
@@ -326,15 +338,10 @@ export async function runAgent(
     }
 
     if (modelResult.action.type === "final") {
-      const directAnswer = modelResult.action.text.trim();
-      const answer =
-        interactionMode === "direct"
-          ? directAnswer.length > 0
-            ? directAnswer
-            : undefined
-          : getDoneAnswer(modelResult.action.text);
+      const answer = extractFinalAnswer(modelResult.action.text);
+      const truncated = modelResult.action.stopReason === "max_tokens";
 
-      if (answer !== undefined) {
+      if (answer !== undefined && !truncated) {
         return finishAgentRun(trace, {
           ok: true,
           status: "done",
@@ -345,13 +352,49 @@ export async function runAgent(
         }, onRuntimeEvent);
       }
 
-      const continueMessage = createContinueMessage();
+      if (truncated && answer !== undefined && consecutiveContinuations >= MAX_CONTINUATION_RETRIES) {
+        return finishAgentRun(trace, {
+          ok: true,
+          status: "done",
+          answer,
+          steps: step,
+          traceId: trace.id,
+          tracePath: trace.relativePath,
+        }, onRuntimeEvent);
+      }
+
+      if (consecutiveContinuations >= MAX_CONTINUATION_RETRIES) {
+        return finishAgentRun(trace, {
+          ok: false,
+          status: "failed",
+          steps: step,
+          error: {
+            code: "INVALID_MODEL_RESPONSE",
+            message: "Model repeatedly returned an empty final response",
+          },
+          traceId: trace.id,
+          tracePath: trace.relativePath,
+        }, onRuntimeEvent);
+      }
+
+      consecutiveContinuations += 1;
+      const reason = truncated ? "max_tokens" : "empty_response";
+      const continueMessage = createContinueMessage(reason);
+      await writeTraceEvent(trace, {
+        type: "harness_message",
+        timestamp: new Date().toISOString(),
+        step,
+        reason,
+        message: continueMessage,
+      });
       messages.push(continueMessage);
       if (onMessage !== undefined) {
         await onMessage(continueMessage);
       }
       continue;
     }
+
+    consecutiveContinuations = 0;
 
     if (interactionMode === "direct") {
       return finishAgentRun(trace, {

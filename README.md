@@ -189,6 +189,7 @@ shell calls; they are never passed through a system shell.
 | `/clear` | Clear the terminal |
 | `/new` | Start a new session and retain the active configuration |
 | `/theme [dark\|light]` | Switch themes; omit the argument to toggle |
+| `/tips [on\|off]` | Toggle contextual tips shown while itemd is working |
 | `$editor` | Compose a message in the terminal’s default editor |
 | `/quit` or `/exit` | Exit the interface |
 
@@ -201,15 +202,44 @@ light terminal theme, `/theme dark` switches back, and `/theme` toggles the
 current theme. Theme changes affect presentation only; the active provider,
 model, credentials, and agent state are unchanged.
 
+### Contextual tips
+
+While an agent task is running, OpenTUI and the web interface show concise,
+local tips in a transient status area outside the transcript. Tips rotate on a
+bounded timer (`2s` initial delay, `10s` rotation interval), avoid repeating
+within the same session, and automatically hide whenever an approval prompt,
+error, picker, configuration menu, setup flow, command palette, or replay is
+active. Tips are never stored in session history, written to traces, or sent to
+the model.
+
+Initial tip catalog (`src/ui/tips.ts`):
+
+- `replays-inspect` — `Tip: use /replays to inspect telemetry data from previous runs.`
+- `shell-prefix` — `Tip: prefix a command with ! to run it directly through the shell policy.`
+- `editor-composer` *(OpenTUI only)* — `Tip: type $editor to open your default editor and compose a message.`
+- `escape-stop` — `Tip: press Esc while a task is running to stop it safely.`
+- `sessions-resume` — `Tip: use /sessions or /resume to return to an earlier conversation.`
+- `reasoning-toggle` — `Tip: use /reasoning on to inspect model reasoning in runs and replays.`
+- `theme-toggle` — `Tip: use /theme to switch between dark and light themes.`
+- `model-effort` — `Tip: use /model or /effort to adjust the active model and reasoning budget.`
+- `tips-disable` — `Tip: use /tips off anytime if you prefer a quiet status area.`
+
+To disable or re-enable tips, run `/tips off`, `/tips on`, or `/tips` in the
+chat interface, toggle **Contextual tips** in the web configuration modal, or
+set `ITEMD_TIPS=false` in your environment. To add a new tip, append a static
+entry with a unique `id`, concise `text`, `category`, and optional `surfaces` /
+`phases` filters to `TIP_CATALOG` in `src/ui/tips.ts`.
+
 The saved configuration lives outside the workspace in the user-level itemD
 configuration directory (or at `ITEMD_CONFIG_PATH`) and is written with
 user-only permissions where supported. It contains the API key, so treat that
 file as a credential. `DEEPSEEK_API_KEY`, `DEEPSEEK_MODEL`,
-`DEEPSEEK_REASONING_EFFORT`, `SERPER_API_KEY`, and `ITEMD_WEB_SEARCH` override
-saved values; `/reload` applies changes without restarting the TUI. Model and
-reasoning changes made with `/model` and `/effort` are saved when a stored
-configuration is available. API keys are never rendered in the interface,
-traces, or replay output.
+`DEEPSEEK_REASONING_EFFORT`, `SERPER_API_KEY`, `ITEMD_WEB_SEARCH`, and
+`ITEMD_TIPS` override saved values; `/reload` applies changes without
+restarting the TUI. Model, reasoning, and tip preference changes made with
+`/model`, `/effort`, and `/tips` are saved when a stored configuration is
+available. API keys are never rendered in the interface, traces, or replay
+output.
 
 ## Releases
 
@@ -228,8 +258,8 @@ compile the TUI entrypoint into platform-specific standalone binaries:
 | Windows x64 | `itemd-windows-x64.exe` |
 
 To publish a release, update `package.json` to a new version, for example
-`0.1.8`, commit the change, and push it to `master`. The workflow
-creates the matching `v0.1.8` tag, generates GitHub release notes, and
+`0.1.9`, commit the change, and push it to `master`. The workflow
+creates the matching `v0.1.9` tag, generates GitHub release notes, and
 uploads all three binaries. If that tag already exists, no duplicate release
 is created. The binaries start the interactive OpenTUI interface; run
 `itemd --help` for the harmless smoke-test command.

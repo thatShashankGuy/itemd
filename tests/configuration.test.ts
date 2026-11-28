@@ -185,6 +185,30 @@ describe("configuration validation", () => {
       error: { code: "CONFIG_VALIDATION_FAILED" },
     });
   });
+
+  test("validates optional contextual tips configuration", () => {
+    expect(
+      validateConfiguration({
+        ...validConfiguration(),
+        tips: false,
+      }),
+    ).toMatchObject({
+      ok: true,
+      configuration: {
+        tips: false,
+      },
+    });
+
+    expect(
+      validateConfiguration({
+        ...validConfiguration(),
+        tips: "off",
+      }),
+    ).toMatchObject({
+      ok: false,
+      error: { code: "CONFIG_VALIDATION_FAILED" },
+    });
+  });
 });
 
 describe("configuration writes", () => {
@@ -309,6 +333,36 @@ describe("environment overrides", () => {
           serperApiKey: "serper-secret",
         },
       },
+    });
+  });
+
+  test("overrides contextual tips from ITEMD_TIPS", async () => {
+    const { path } = await createConfigPath();
+    await writeConfiguration(
+      { ...validConfiguration(), tips: true },
+      { configPath: path, env: {} },
+    );
+
+    await expect(
+      resolveConfiguration({
+        configPath: path,
+        env: { ITEMD_TIPS: "false" },
+      }),
+    ).resolves.toMatchObject({
+      ok: true,
+      configuration: {
+        tips: false,
+      },
+    });
+
+    await expect(
+      resolveConfiguration({
+        configPath: path,
+        env: { ITEMD_TIPS: "maybe" },
+      }),
+    ).resolves.toMatchObject({
+      ok: false,
+      error: { code: "CONFIG_VALIDATION_FAILED" },
     });
   });
 });
