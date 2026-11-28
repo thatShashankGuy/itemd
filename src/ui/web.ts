@@ -24,6 +24,10 @@ import { createModelAdapter } from "../model/factory.ts";
 import { getErrorMessage, isRecord } from "../shared/runtime.ts";
 import { listTraces, replayTrace, type ReplayResult } from "../telemetry/trace.ts";
 import { executePrefixedShellCommand, formatShellResult } from "./shell.ts";
+import {
+  collectConfigurationSecrets,
+  formatToolFinished,
+} from "./tool-presentation.ts";
 import { formatTuiCommandHelp } from "./commands.ts";
 import {
   DEFAULT_TIP_INITIAL_DELAY_MS,
@@ -824,12 +828,22 @@ export async function runWeb(options: WebOptions): Promise<void> {
             step: event.step,
           });
         } else if (event.type === "tool_finished") {
+          const presentation = formatToolFinished(event, {
+            secrets: collectConfigurationSecrets(active.configuration),
+          });
           emit({
             type: "activity",
-            phase: event.result.ok ? "tool_finished" : "tool_failed",
-            message: event.toolName,
+            phase: presentation.phase,
+            message: presentation.activityMessage,
             step: event.step,
           });
+          if (!event.result.ok) {
+            emitLog(
+              presentation.transcriptMessage,
+              "tool  ",
+              presentation.tone === "muted" ? "text" : presentation.tone,
+            );
+          }
         }
       },
     }).then((result) => emit({ type: "run", result })).catch((error: unknown) => emitLog(getErrorMessage(error), "itemD error  ", "error")).finally(() => {

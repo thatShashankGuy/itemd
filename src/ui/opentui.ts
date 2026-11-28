@@ -72,8 +72,10 @@ import {
   formatShellResult,
 } from "./shell.ts";
 import {
+  collectConfigurationSecrets,
   formatActivitySnapshot,
   formatShellApprovalPanel,
+  formatToolFinished,
   resolveOpenTuiTipPresentation,
   resolveShellApprovalKey,
 } from "./opentui-activity.ts";
@@ -901,16 +903,19 @@ export async function runOpenTui(options: OpenTuiOptions): Promise<void> {
 
     if (event.type === "tool_finished") {
       tipPhase = "running";
+      const presentation = formatToolFinished(event, {
+        secrets: collectConfigurationSecrets(active.configuration),
+      });
       updateActivity(formatActivitySnapshot({
-        phase: event.result.ok ? "tool_finished" : "tool_failed",
-        message: event.toolName,
+        phase: presentation.phase,
+        message: presentation.activityMessage,
         step: event.step,
       }));
       renderTip();
       appendLog(
         "tool  ",
-        `${event.toolName} ${event.result.ok ? "completed" : "failed"}`,
-        event.result.ok ? COLORS.muted : COLORS.error,
+        presentation.transcriptMessage,
+        COLORS[presentation.tone],
       );
       return;
     }
