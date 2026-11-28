@@ -11,6 +11,11 @@ import {
   executeCommand,
   type CommandResult,
 } from "../execution/command.ts";
+import {
+  runGitDiff,
+  runGitLog,
+  runGitStatus,
+} from "../git/operations.ts";
 import { getErrorMessage } from "../shared/runtime.ts";
 import {
   type ToolCall,
@@ -675,6 +680,15 @@ export async function executeTool(
 
     case "search_files":
       return executeSearchFiles(validation.call, workspaceRoot);
+
+    case "git_status":
+      return runGitStatus(workspaceRoot, signal);
+
+    case "git_diff":
+      return runGitDiff(workspaceRoot, validation.call, signal);
+
+    case "git_log":
+      return runGitLog(workspaceRoot, validation.call, signal);
 
     case "shell":
       return executeShell(validation.call, workspaceRoot, signal, options);

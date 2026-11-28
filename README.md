@@ -316,6 +316,9 @@ The original task remains in history for the whole run. DeepSeek tool-call IDs a
 | `delete_file` | Delete one existing regular workspace file |
 | `list_files` | List immediate files and directories in a workspace directory |
 | `search_files` | Search workspace text files for a literal string with paths and line numbers |
+| `git_status` | Inspect the current Git branch plus staged, unstaged, and untracked files (read-only, no shell approval) |
+| `git_diff` | Inspect a bounded read-only Git diff for unstaged or staged changes, optionally scoped to a path |
+| `git_log` | Inspect recent Git commits (1–50), optionally filtered to a workspace path |
 | `shell` | Run an executable and argument array accepted by the command policy |
 | `web_search` | Search the public web and return up to five normalized results |
 | `web_fetch` | Fetch bounded text from one public URL returned by search |
@@ -397,6 +400,8 @@ itemD/
 │   │   └── types.ts                # Agent result contracts
 │   ├── execution/
 │   │   └── command.ts              # Bounded child-process execution
+│   ├── git/
+│   │   └── operations.ts           # Typed read-only Git inspection tools
 │   ├── model/
 │   │   └── adapters/
 │   │       └── deepseek.ts         # DeepSeek request/response boundary
