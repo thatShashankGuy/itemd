@@ -93,6 +93,12 @@ describe("web UI", () => {
     expect(html).toContain("@keydown.escape.window=\"handleEscape()\"");
     expect(html).toContain("#logo { width: 64px; height: 56px");
     expect(html).toContain("class=\"controls\"");
+    expect(html).toContain("class=\"tip\"");
+    expect(html).toContain("x-show=\"visibleTip\"");
+    expect(html).toContain("this.approval || this.tipSuppressedByError || this.configOpen || this.pickerItems.length > 0 || this.filteredCommands.length > 0");
+    expect(html).toContain("this.resetTipSession()");
+    expect(html).toContain("this.clearTip()");
+    expect(html).toContain("toggleTips()");
     expect(html).toContain("filteredCommands");
     expect(html).not.toContain(">Send</button>");
     expect(html).not.toContain("class=\"sidebar\"");
@@ -110,13 +116,46 @@ describe("web UI", () => {
 
     const stateResponse = await fetch(withToken(browserUrl!, "/api/state"));
     expect(stateResponse.status).toBe(200);
-    expect(await stateResponse.json()).toMatchObject({
+    const statePayload = await stateResponse.json();
+    expect(statePayload).toMatchObject({
       state: {
         provider: "deepseek",
         model: "deepseek-flash",
         effort: "high",
+        tips: true,
         busy: false,
       },
+    });
+    expect(Array.isArray(statePayload.tips)).toBe(true);
+    expect(statePayload.tips.length).toBeGreaterThan(0);
+    expect(
+      statePayload.tips.some((tip: { id: string }) => tip.id === "editor-composer"),
+    ).toBe(false);
+
+    const disableTipsResponse = await fetch(withToken(browserUrl!, "/api/input"), {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ line: "/tips off" }),
+    });
+    expect(disableTipsResponse.status).toBe(200);
+    expect(await disableTipsResponse.json()).toMatchObject({
+      message: "Contextual tips disabled.",
+      tone: "success",
+    });
+    await expect(readConfiguration({ configPath, env: {} })).resolves.toMatchObject({
+      ok: true,
+      configuration: { tips: false },
+    });
+
+    const enableTipsResponse = await fetch(withToken(browserUrl!, "/api/input"), {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ line: "/tips on" }),
+    });
+    expect(enableTipsResponse.status).toBe(200);
+    expect(await enableTipsResponse.json()).toMatchObject({
+      message: "Contextual tips enabled.",
+      tone: "success",
     });
 
     const sessionsResponse = await fetch(withToken(browserUrl!, "/api/input"), {

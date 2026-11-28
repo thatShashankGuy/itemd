@@ -21,6 +21,7 @@ import {
 } from "../agent/runner.ts";
 import type { AgentRuntimeEvent } from "../agent/events.ts";
 import {
+  areTipsEnabled,
   resolveConfiguration,
   readConfiguration,
   writeConfiguration,
@@ -70,7 +71,15 @@ import {
 import {
   formatActivitySnapshot,
   formatShellApprovalPanel,
+  resolveOpenTuiTipPresentation,
 } from "./opentui-activity.ts";
+import {
+  ContextualTipController,
+  ContextualTipScheduler,
+  formatContextualTip,
+  type TipActivityPhase,
+  type TipVisibilityState,
+} from "./tips.ts";
 import {
   composeWithEditor,
   type EditorComposerOptions,
@@ -409,6 +418,7 @@ function configurationText(active: ActiveConfiguration): string {
     `model: ${model}`,
     `effort: ${effort}`,
     `web search: ${webSearch?.enabled ? "enabled" : "disabled"}`,
+    `tips: ${areTipsEnabled(active.configuration) ? "enabled" : "disabled"}`,
   ].join("\n");
 }
 
@@ -593,6 +603,24 @@ export async function runOpenTui(options: OpenTuiOptions): Promise<void> {
     wrapMode: "word",
   });
   activityBox.add(activityText);
+  const tipBox = new BoxRenderable(renderer, {
+    id: "tip",
+    width: "100%",
+    height: 2,
+    flexShrink: 0,
+    paddingX: 1,
+    visible: false,
+    backgroundColor: COLORS.panel,
+  });
+  const tipText = new TextRenderable(renderer, {
+    id: "tip-text",
+    content: "",
+    width: "100%",
+    fg: COLORS.muted,
+    selectable: false,
+    wrapMode: "word",
+  });
+  tipBox.add(tipText);
   const approvalPanel = new BoxRenderable(renderer, {
     id: "shell-approval",
     width: "100%",
@@ -676,6 +704,7 @@ export async function runOpenTui(options: OpenTuiOptions): Promise<void> {
   body.add(mainColumn);
   mainColumn.add(transcript);
   mainColumn.add(activityBox);
+  mainColumn.add(tipBox);
   mainColumn.add(approvalPanel);
   mainColumn.add(commandPalette);
   mainColumn.add(inputBox);
@@ -707,6 +736,13 @@ export async function runOpenTui(options: OpenTuiOptions): Promise<void> {
   let sessionChoices: Session[] = [];
   let selectedSessionIndex = 0;
   let streamReasoning = false;
+  let activeTaskRunning = false;
+  let tipPhase: TipActivityPhase = "running";
+  let tipSuppressedByError = false;
+  const tipController = new ContextualTipController({
+    surface: "opentui",
+    enabled: areTipsEnabled(active.configuration),
+  });
   let stopLoaderTick: (() => void) | null = null;
   let elapsedTimer: ReturnType<typeof setInterval> | null = null;
   let toastTimer: ReturnType<typeof setTimeout> | null = null;
@@ -795,6 +831,67 @@ export async function runOpenTui(options: OpenTuiOptions): Promise<void> {
     activityBox.visible = visible;
   };
 
+  const getTipVisibilityState = (): TipVisibilityState => ({
+    enabled: tipController.enabled,
+    busy: activeTaskRunning,
+    isReplaying: activeReplayController !== null,
+    hasApprovalPrompt: pendingShellApproval !== null,
+    hasError: tipSuppressedByError,
+    hasBlockingOverlay:
+      replayPickerVisible ||
+      sessionPickerVisible ||
+      configurationMenu !== null ||
+      commandPalette.visible ||
+      activeSetupController !== null,
+  });
+
+  const renderTip = (): void => {
+    if (renderer.isDestroyed) {
+      return;
+    }
+
+    const activeTipText = tipController.currentTip === null
+      ? null
+      : formatContextualTip(tipController.currentTip);
+    const presentation = resolveOpenTuiTipPresentation(
+      activeTipText,
+      getTipVisibilityState(),
+    );
+    tipText.content = presentation.content;
+    tipBox.visible = presentation.visible;
+  };
+
+  const tipScheduler = new ContextualTipScheduler({
+    onTick: () => {
+      if (!activeTaskRunning || !tipController.enabled || renderer.isDestroyed) {
+        tipScheduler.stop();
+        tipController.clear();
+        renderTip();
+        return;
+      }
+
+      const visibility = getTipVisibilityState();
+      if (
+        visibility.isReplaying ||
+        visibility.hasApprovalPrompt ||
+        visibility.hasError ||
+        visibility.hasBlockingOverlay
+      ) {
+        renderTip();
+        return;
+      }
+
+      tipController.nextTip(tipPhase);
+      renderTip();
+    },
+  });
+
+  const clearTips = (): void => {
+    tipScheduler.stop();
+    tipController.clear();
+    renderTip();
+  };
+
   const appendLog = (
     label: string,
     message: string,
@@ -851,11 +948,13 @@ export async function runOpenTui(options: OpenTuiOptions): Promise<void> {
     }
 
     if (event.type === "activity") {
+      tipPhase = event.phase;
       updateActivity(formatActivitySnapshot({
         phase: event.phase,
         message: event.message,
         ...(event.step === undefined ? {} : { step: event.step }),
       }));
+      renderTip();
       if (event.phase === "executing_tool") {
         footer.content = ` ${event.message}`;
         footer.fg = COLORS.muted;
@@ -864,11 +963,13 @@ export async function runOpenTui(options: OpenTuiOptions): Promise<void> {
     }
 
     if (event.type === "tool_started") {
+      tipPhase = "executing_tool";
       updateActivity(formatActivitySnapshot({
         phase: "tool_started",
         message: event.toolName,
         step: event.step,
       }));
+      renderTip();
       appendLog(
         "tool  ",
         `${event.toolName} started (step ${event.step})`,
@@ -878,11 +979,13 @@ export async function runOpenTui(options: OpenTuiOptions): Promise<void> {
     }
 
     if (event.type === "tool_finished") {
+      tipPhase = "running";
       updateActivity(formatActivitySnapshot({
         phase: event.result.ok ? "tool_finished" : "tool_failed",
         message: event.toolName,
         step: event.step,
       }));
+      renderTip();
       appendLog(
         "tool  ",
         `${event.toolName} ${event.result.ok ? "completed" : "failed"}`,
@@ -891,8 +994,17 @@ export async function runOpenTui(options: OpenTuiOptions): Promise<void> {
       return;
     }
 
-    if (event.type === "run_completed" && liveAssistantEntry !== null) {
-      liveAssistantEntry.content = `assistant  ${event.result.answer}`;
+    if (event.type === "run_completed") {
+      clearTips();
+      if (liveAssistantEntry !== null) {
+        liveAssistantEntry.content = `assistant  ${event.result.answer}`;
+      }
+      return;
+    }
+
+    if (event.type === "run_failed") {
+      tipSuppressedByError = true;
+      clearTips();
     }
   };
 
@@ -909,6 +1021,7 @@ export async function runOpenTui(options: OpenTuiOptions): Promise<void> {
     pending.cleanup();
     approvalPanel.visible = false;
     approvalText.content = "";
+    renderTip();
     taskInput.setText("");
     taskInput.placeholder = "itemD is working…";
     footer.content = DEFAULT_FOOTER_TEXT;
@@ -933,6 +1046,7 @@ export async function runOpenTui(options: OpenTuiOptions): Promise<void> {
     );
     approvalText.content = formatShellApprovalPanel(command);
     approvalPanel.visible = true;
+    tipPhase = "waiting_for_approval";
     updateActivity("waiting_for_approval  •  shell command", true);
     footer.content = " Approval: 1 once • 2 allow later • 3 deny • Esc deny ";
     footer.fg = COLORS.warning;
@@ -947,6 +1061,7 @@ export async function runOpenTui(options: OpenTuiOptions): Promise<void> {
       };
 
       pendingShellApproval = { resolve, cleanup };
+      renderTip();
       signal?.addEventListener("abort", onAbort, { once: true });
 
       if (signal?.aborted) {
@@ -964,6 +1079,8 @@ export async function runOpenTui(options: OpenTuiOptions): Promise<void> {
     statusText.fg = busy ? theme.warning : theme.success;
     activityBox.backgroundColor = theme.panel;
     activityText.fg = theme.muted;
+    tipBox.backgroundColor = theme.panel;
+    tipText.fg = theme.muted;
     approvalPanel.backgroundColor = theme.panel;
     approvalText.fg = theme.warning;
     transcript.viewport.backgroundColor = theme.background;
@@ -1032,6 +1149,8 @@ export async function runOpenTui(options: OpenTuiOptions): Promise<void> {
 
   const startNewSession = (): void => {
     sessionContext = sessionService.createSession(options.workspaceRoot);
+    tipController.resetSession();
+    clearTips();
     resetLiveAssistant();
     resetTranscript("New session started. Active configuration retained.");
   };
@@ -1047,6 +1166,7 @@ export async function runOpenTui(options: OpenTuiOptions): Promise<void> {
       Math.max(visibleCommands.length - 1, 0),
     );
     commandPalette.visible = visibleCommands.length > 0;
+    renderTip();
 
     if (visibleCommands.length === 0) {
       return;
@@ -1141,6 +1261,7 @@ export async function runOpenTui(options: OpenTuiOptions): Promise<void> {
       sessionChoices.findIndex((session) => session.id === sessionContext.session.id),
     );
     sessionPickerVisible = true;
+    clearTips();
     updateSessionPicker();
   };
 
@@ -1154,6 +1275,8 @@ export async function runOpenTui(options: OpenTuiOptions): Promise<void> {
 
     closeSessionPicker();
     sessionContext = resumed.context;
+    tipController.resetSession();
+    clearTips();
     resetTranscript("Session resumed. Restored message history below.");
     renderSessionHistory();
   };
@@ -1256,6 +1379,7 @@ export async function runOpenTui(options: OpenTuiOptions): Promise<void> {
   ): void => {
     configurationMenu = { level };
     selectedConfigurationIndex = 0;
+    clearTips();
     updateConfigurationMenu();
   };
 
@@ -1282,6 +1406,7 @@ export async function runOpenTui(options: OpenTuiOptions): Promise<void> {
     if (!value) {
       updateActivity("", false);
       approvalPanel.visible = false;
+      clearTips();
     }
 
     if (value && (showLoader || status === "REPLAY" || status === "SHELL")) {
@@ -1310,6 +1435,7 @@ export async function runOpenTui(options: OpenTuiOptions): Promise<void> {
 
     const controller = new AbortController();
     activeReplayController = controller;
+    clearTips();
     setBusy(true, "REPLAY");
 
     try {
@@ -1391,6 +1517,7 @@ export async function runOpenTui(options: OpenTuiOptions): Promise<void> {
     replayChoices = traces.slice(0, MAX_REPLAY_CHOICES);
     selectedReplayIndex = 0;
     replayPickerVisible = true;
+    clearTips();
     updateReplayPicker();
   };
 
@@ -1452,6 +1579,8 @@ export async function runOpenTui(options: OpenTuiOptions): Promise<void> {
     }
 
     active = replacement.active;
+    tipController.setEnabled(areTipsEnabled(active.configuration));
+    renderTip();
     appendLog(
       "configuration  ",
       "Reloaded API key and model settings.",
@@ -1509,7 +1638,7 @@ export async function runOpenTui(options: OpenTuiOptions): Promise<void> {
   };
 
   const applyConfigurationSelection = async (
-    selection: Partial<Pick<ItemDConfiguration, "model" | "effort">>,
+    selection: Partial<Pick<ItemDConfiguration, "model" | "effort" | "tips">>,
   ): Promise<void> => {
     const candidate: ItemDConfiguration = {
       ...active.configuration,
@@ -1531,6 +1660,8 @@ export async function runOpenTui(options: OpenTuiOptions): Promise<void> {
       }
 
       active = replacement.active;
+      tipController.setEnabled(areTipsEnabled(active.configuration));
+      renderTip();
       appendLog(
         "configuration  ",
         "Updated for this session. Add a saved configuration through /setup browser.",
@@ -1560,6 +1691,8 @@ export async function runOpenTui(options: OpenTuiOptions): Promise<void> {
     }
 
     active = replacement.active;
+    tipController.setEnabled(areTipsEnabled(active.configuration));
+    renderTip();
     appendLog("configuration  ", "Saved and applied.", COLORS.success);
   };
 
@@ -1568,6 +1701,7 @@ export async function runOpenTui(options: OpenTuiOptions): Promise<void> {
     setBusy(true, "SETUP");
     const controller = new AbortController();
     activeSetupController = controller;
+    clearTips();
 
     try {
       const result = await runBrowserSetup({
@@ -1667,6 +1801,8 @@ export async function runOpenTui(options: OpenTuiOptions): Promise<void> {
       resolvePendingShellApproval("deny");
       stopLoader();
       stopElapsedTimer();
+      tipScheduler.stop();
+      tipController.clear();
 
       if (toastTimer !== null) {
         clearTimeout(toastTimer);
@@ -1888,6 +2024,36 @@ export async function runOpenTui(options: OpenTuiOptions): Promise<void> {
         );
         return;
       }
+      case "/tips": {
+        const requested = words[1]?.toLowerCase();
+
+        if (
+          words.length > 2 ||
+          (requested !== undefined &&
+            requested !== "on" &&
+            requested !== "off")
+        ) {
+          appendLog(
+            "usage  ",
+            "/tips [on|off] (omit the argument to toggle)",
+            COLORS.warning,
+          );
+          return;
+        }
+
+        const nextEnabled = requested === undefined
+          ? !areTipsEnabled(active.configuration)
+          : requested === "on";
+        await applyConfigurationSelection({ tips: nextEnabled });
+        tipController.setEnabled(areTipsEnabled(active.configuration));
+        renderTip();
+        appendLog(
+          "tips  ",
+          `Contextual tips ${areTipsEnabled(active.configuration) ? "enabled" : "disabled"}.`,
+          COLORS.success,
+        );
+        return;
+      }
       case "/exit":
       case "/quit":
         await shutdown();
@@ -1962,6 +2128,14 @@ export async function runOpenTui(options: OpenTuiOptions): Promise<void> {
         `Running with ${active.configuration.model}…`,
         COLORS.muted,
       );
+      activeTaskRunning = true;
+      tipPhase = "running";
+      tipSuppressedByError = false;
+      tipController.clear();
+      renderTip();
+      if (tipController.enabled) {
+        tipScheduler.start();
+      }
       resetLiveAssistant();
       sessionContext = sessionService.appendMessage(
         sessionContext.session.id,
@@ -2029,8 +2203,12 @@ export async function runOpenTui(options: OpenTuiOptions): Promise<void> {
         COLORS.muted,
       );
     } catch (error: unknown) {
+      tipSuppressedByError = true;
+      clearTips();
       appendLog("itemD error  ", getErrorMessage(error), COLORS.error);
     } finally {
+      activeTaskRunning = false;
+      clearTips();
       if (activeRunController === runController) {
         activeRunController = null;
       }
@@ -2084,6 +2262,7 @@ export async function runOpenTui(options: OpenTuiOptions): Promise<void> {
       key.stopPropagation();
       stopLoader();
       stopElapsedTimer();
+      clearTips();
       activeRunController.abort();
       statusText.content = "STOPPING";
       statusText.fg = COLORS.warning;
@@ -2259,6 +2438,8 @@ export async function runOpenTui(options: OpenTuiOptions): Promise<void> {
     process.removeListener("SIGHUP", onShutdownSignal);
     stopLoader();
     stopElapsedTimer();
+    tipScheduler.stop();
+    tipController.clear();
 
     if (toastTimer !== null) {
       clearTimeout(toastTimer);

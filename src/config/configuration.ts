@@ -32,7 +32,14 @@ export type ItemDConfiguration = {
   effort: ReasoningEffort;
   apiKey: string;
   webSearch?: WebSearchConfiguration;
+  tips?: boolean;
 };
+
+export function areTipsEnabled(
+  configuration: Pick<ItemDConfiguration, "tips">,
+): boolean {
+  return configuration.tips !== false;
+}
 
 export type WebSearchConfiguration = {
   enabled: boolean;
@@ -209,6 +216,21 @@ export function validateConfiguration(
     webSearch = webSearchResult.configuration;
   }
 
+  let tips: boolean | undefined;
+
+  if (value.tips !== undefined) {
+    if (typeof value.tips !== "boolean") {
+      return {
+        ok: false,
+        error: validationError(
+          "Configuration tips setting must be a boolean",
+        ),
+      };
+    }
+
+    tips = value.tips;
+  }
+
   return {
     ok: true,
     configuration: {
@@ -218,6 +240,7 @@ export function validateConfiguration(
       effort: selection.selection.effort,
       apiKey: value.apiKey,
       ...(webSearch === undefined ? {} : { webSearch }),
+      ...(tips === undefined ? {} : { tips }),
     },
   };
 }
@@ -331,6 +354,34 @@ export async function writeConfiguration(
   }
 }
 
+function parseBooleanEnvironmentValue(
+  raw: string | undefined,
+): boolean | "invalid" | undefined {
+  if (raw === undefined) {
+    return undefined;
+  }
+
+  const normalized = raw.trim().toLowerCase();
+
+  if (
+    normalized === "1" ||
+    normalized === "true" ||
+    normalized === "yes"
+  ) {
+    return true;
+  }
+
+  if (
+    normalized === "0" ||
+    normalized === "false" ||
+    normalized === "no"
+  ) {
+    return false;
+  }
+
+  return "invalid";
+}
+
 export async function resolveConfiguration(
   options: ConfigurationOptions = {},
 ): Promise<ConfigurationResult> {
@@ -353,28 +404,27 @@ export async function resolveConfiguration(
     };
   }
 
-  const webSearchEnvironment = env.ITEMD_WEB_SEARCH?.trim().toLowerCase();
-  const environmentWebSearchEnabled =
-    webSearchEnvironment === undefined
-      ? undefined
-      : webSearchEnvironment === "1" ||
-          webSearchEnvironment === "true" ||
-          webSearchEnvironment === "yes"
-        ? true
-        : webSearchEnvironment === "0" ||
-            webSearchEnvironment === "false" ||
-            webSearchEnvironment === "no"
-          ? false
-          : undefined;
+  const environmentWebSearchEnabled = parseBooleanEnvironmentValue(
+    env.ITEMD_WEB_SEARCH,
+  );
 
-  if (
-    webSearchEnvironment !== undefined &&
-    environmentWebSearchEnabled === undefined
-  ) {
+  if (environmentWebSearchEnabled === "invalid") {
     return {
       ok: false,
       error: validationError(
         "ITEMD_WEB_SEARCH must be true, false, yes, no, 1, or 0",
+      ),
+      path: storedResult.path,
+    };
+  }
+
+  const environmentTipsEnabled = parseBooleanEnvironmentValue(env.ITEMD_TIPS);
+
+  if (environmentTipsEnabled === "invalid") {
+    return {
+      ok: false,
+      error: validationError(
+        "ITEMD_TIPS must be true, false, yes, no, 1, or 0",
       ),
       path: storedResult.path,
     };
@@ -391,6 +441,7 @@ export async function resolveConfiguration(
     storedWebSearch !== undefined ||
     env.ITEMD_WEB_SEARCH !== undefined ||
     env.SERPER_API_KEY !== undefined;
+  const tips = environmentTipsEnabled ?? stored?.tips;
 
   const candidate = {
     version: ITEMD_CONFIG_VERSION,
@@ -412,6 +463,7 @@ export async function resolveConfiguration(
           },
         }
       : {}),
+    ...(tips === undefined ? {} : { tips }),
   };
   const validated = validateConfiguration(candidate);
 
