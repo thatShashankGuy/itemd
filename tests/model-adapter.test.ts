@@ -229,6 +229,8 @@ describe("DeepSeek adapter requests", () => {
       "git_status",
       "git_diff",
       "git_log",
+      "run_tests",
+      "run_typecheck",
       "shell",
       "web_search",
       "web_fetch",
