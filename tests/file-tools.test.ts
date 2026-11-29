@@ -1011,6 +1011,163 @@ describe("workspace file tools", () => {
       validateToolCall({ type: "file_info", path: "a\0b" }),
     ).toMatchObject({ ok: false, error: { code: "INVALID_TOOL_CALL" } });
   });
+
+  test("reads multiple files concurrently with batch_read, isolates errors, and bounds total output", async () => {
+    const workspace = await createWorkspace();
+    const outside = await createWorkspace();
+    await mkdir(join(workspace, "src"), { recursive: true });
+    await writeFile(join(outside, "secret.txt"), "secret\n", "utf8");
+    await writeFile(join(workspace, ".env"), "KEY=val\n", "utf8");
+    await writeFile(
+      join(workspace, "src", "first.ts"),
+      "line1\nline2\nline3\n",
+      "utf8",
+    );
+    await writeFile(
+      join(workspace, "src", "second.ts"),
+      "export const second = 2;\n",
+      "utf8",
+    );
+
+    if (process.platform !== "win32") {
+      await symlink(
+        join(outside, "secret.txt"),
+        join(workspace, "escape-batch.txt"),
+      );
+    }
+
+    const batch = await executeTool(
+      {
+        type: "batch_read",
+        files: [
+          { path: "src/first.ts", startLine: 2, endLine: 3 },
+          { path: "src/missing.ts" },
+          { path: ".env" },
+          { path: "../secret.txt" },
+          ...(process.platform !== "win32"
+            ? [{ path: "escape-batch.txt" }]
+            : []),
+          { path: "src/second.ts" },
+        ],
+      },
+      workspace,
+    );
+
+    expect(batch).toMatchObject({
+      ok: true,
+      output: {
+        truncated: false,
+        results: [
+          {
+            path: "src/first.ts",
+            ok: true,
+            content: "line2\nline3",
+            startLine: 2,
+            endLine: 3,
+            totalLines: 3,
+            truncated: false,
+          },
+          {
+            path: "src/missing.ts",
+            ok: false,
+            error: { code: "PATH_NOT_FOUND" },
+          },
+          {
+            path: ".env",
+            ok: false,
+            error: { code: "PATH_BLOCKED" },
+          },
+          {
+            path: "../secret.txt",
+            ok: false,
+            error: { code: "PATH_OUTSIDE_WORKSPACE" },
+          },
+          ...(process.platform !== "win32"
+            ? [
+                {
+                  path: "escape-batch.txt",
+                  ok: false,
+                  error: { code: "PATH_OUTSIDE_WORKSPACE" },
+                },
+              ]
+            : []),
+          {
+            path: "src/second.ts",
+            ok: true,
+            content: "export const second = 2;\n",
+            truncated: false,
+          },
+        ],
+      },
+    });
+
+    // Combined output cap (150,000 chars): two 90k files get capped deterministically.
+    await writeFile(join(workspace, "src", "big1.txt"), "a".repeat(90_000), "utf8");
+    await writeFile(join(workspace, "src", "big2.txt"), "b".repeat(90_000), "utf8");
+    await writeFile(join(workspace, "src", "big3.txt"), "c".repeat(1_000), "utf8");
+
+    const bounded = await executeTool(
+      {
+        type: "batch_read",
+        files: [
+          { path: "src/big1.txt" },
+          { path: "src/big2.txt" },
+          { path: "src/big3.txt" },
+        ],
+      },
+      workspace,
+    );
+    expect(bounded.ok).toBe(true);
+    if (bounded.ok) {
+      const output = bounded.output as {
+        totalChars: number;
+        truncated: boolean;
+        results: Array<{
+          path: string;
+          ok: boolean;
+          content?: string;
+          truncated?: boolean;
+        }>;
+      };
+      expect(output.totalChars).toBe(150_000);
+      expect(output.truncated).toBe(true);
+      expect(output.results[0]).toMatchObject({
+        path: "src/big1.txt",
+        ok: true,
+        truncated: false,
+      });
+      expect(output.results[0]?.content?.length).toBe(90_000);
+      expect(output.results[1]).toMatchObject({
+        path: "src/big2.txt",
+        ok: true,
+        truncated: true,
+      });
+      expect(output.results[1]?.content?.length).toBe(60_000);
+      expect(output.results[2]).toMatchObject({
+        path: "src/big3.txt",
+        ok: true,
+        content: "",
+        truncated: true,
+      });
+    }
+
+    // Validation boundaries
+    expect(
+      validateToolCall({ type: "batch_read", files: [] }),
+    ).toMatchObject({ ok: false, error: { code: "INVALID_TOOL_CALL" } });
+    expect(
+      validateToolCall({
+        type: "batch_read",
+        files: Array.from({ length: 21 }, (_, i) => ({ path: `f-${i}.ts` })),
+      }),
+    ).toMatchObject({ ok: false, error: { code: "INVALID_TOOL_CALL" } });
+    expect(
+      validateToolCall({
+        type: "batch_read",
+        files: [{ path: "src/first.ts", startLine: 5, endLine: 2 }],
+      }),
+    ).toMatchObject({ ok: false, error: { code: "INVALID_TOOL_CALL" } });
+  });
 });
 
 describe("failure observations", () => {
