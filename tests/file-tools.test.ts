@@ -590,6 +590,273 @@ describe("workspace file tools", () => {
       }),
     ).toMatchObject({ ok: false, error: { code: "INVALID_TOOL_CALL" } });
   });
+
+  test("applies multiple non-overlapping edits atomically with multi_edit_file", async () => {
+    const workspace = await createWorkspace();
+    await mkdir(join(workspace, "src"), { recursive: true });
+    const filePath = join(workspace, "src", "multi.ts");
+    const original = [
+      'export const first = "alpha";',
+      "export const middle = 1;",
+      'export const last = "beta";',
+      "",
+    ].join("\n");
+    await writeFile(filePath, original, "utf8");
+
+    // Pass edits in reverse file order and swap values to verify matches use original content.
+    await expect(
+      executeTool(
+        {
+          type: "multi_edit_file",
+          path: "src/multi.ts",
+          edits: [
+            { oldText: 'last = "beta"', newText: 'last = "alpha"' },
+            { oldText: 'first = "alpha"', newText: 'first = "beta"' },
+          ],
+        },
+        workspace,
+      ),
+    ).resolves.toEqual({
+      ok: true,
+      output: {
+        path: "src/multi.ts",
+        appliedEdits: 2,
+      },
+    });
+
+    await expect(readFile(filePath, "utf8")).resolves.toBe(
+      [
+        'export const first = "beta";',
+        "export const middle = 1;",
+        'export const last = "alpha";',
+        "",
+      ].join("\n"),
+    );
+  });
+
+  test("leaves file untouched when any multi_edit_file replacement fails", async () => {
+    const workspace = await createWorkspace();
+    const outside = await createWorkspace();
+    await mkdir(join(workspace, "src"), { recursive: true });
+    await writeFile(join(outside, "secret.ts"), "export const s = 1;\n", "utf8");
+    const filePath = join(workspace, "src", "atomic.ts");
+    const original = [
+      "const header = 'v1';",
+      "const dup = 1;",
+      "const dup = 1;",
+      "const span = 'abcdef';",
+      "",
+    ].join("\n");
+    await writeFile(filePath, original, "utf8");
+
+    // 1) Missing target on second edit
+    await expect(
+      executeTool(
+        {
+          type: "multi_edit_file",
+          path: "src/atomic.ts",
+          edits: [
+            { oldText: "header = 'v1'", newText: "header = 'v2'" },
+            { oldText: "nonexistent", newText: "replacement" },
+          ],
+        },
+        workspace,
+      ),
+    ).resolves.toMatchObject({
+      ok: false,
+      error: {
+        code: "EDIT_TEXT_NOT_FOUND",
+        details: { editIndex: 1 },
+      },
+    });
+    await expect(readFile(filePath, "utf8")).resolves.toBe(original);
+
+    // 2) Non-unique target on second edit
+    await expect(
+      executeTool(
+        {
+          type: "multi_edit_file",
+          path: "src/atomic.ts",
+          edits: [
+            { oldText: "header = 'v1'", newText: "header = 'v2'" },
+            { oldText: "const dup = 1;", newText: "const dup = 2;" },
+          ],
+        },
+        workspace,
+      ),
+    ).resolves.toMatchObject({
+      ok: false,
+      error: {
+        code: "EDIT_TEXT_NOT_UNIQUE",
+        details: { editIndex: 1 },
+      },
+    });
+    await expect(readFile(filePath, "utf8")).resolves.toBe(original);
+
+    // 3) Overlapping spans
+    await expect(
+      executeTool(
+        {
+          type: "multi_edit_file",
+          path: "src/atomic.ts",
+          edits: [
+            { oldText: "'abcd", newText: "'XXXX" },
+            { oldText: "cdef'", newText: "YYYY'" },
+          ],
+        },
+        workspace,
+      ),
+    ).resolves.toMatchObject({
+      ok: false,
+      error: {
+        code: "EDIT_OVERLAP",
+        details: { editIndices: [0, 1] },
+      },
+    });
+    await expect(readFile(filePath, "utf8")).resolves.toBe(original);
+
+    // 4) Duplicate exact oldText across two edits also rejected as overlap
+    await expect(
+      executeTool(
+        {
+          type: "multi_edit_file",
+          path: "src/atomic.ts",
+          edits: [
+            { oldText: "header = 'v1'", newText: "header = 'v2'" },
+            { oldText: "header = 'v1'", newText: "header = 'v3'" },
+          ],
+        },
+        workspace,
+      ),
+    ).resolves.toMatchObject({
+      ok: false,
+      error: { code: "EDIT_OVERLAP" },
+    });
+    await expect(readFile(filePath, "utf8")).resolves.toBe(original);
+
+    // 5) Resulting file size exceeds MAX_FILE_BYTES
+    await expect(
+      executeTool(
+        {
+          type: "multi_edit_file",
+          path: "src/atomic.ts",
+          edits: [
+            { oldText: "header = 'v1'", newText: "a".repeat(120_000) },
+            { oldText: "span = 'abcdef'", newText: "b".repeat(90_000) },
+          ],
+        },
+        workspace,
+      ),
+    ).resolves.toMatchObject({
+      ok: false,
+      error: { code: "INVALID_TOOL_CALL" },
+    });
+
+    await expect(
+      executeTool(
+        {
+          type: "multi_edit_file",
+          path: "src/atomic.ts",
+          edits: [
+            { oldText: "header = 'v1'", newText: "a".repeat(199_990) },
+          ],
+        },
+        workspace,
+      ),
+    ).resolves.toMatchObject({
+      ok: false,
+      error: { code: "FILE_TOO_LARGE" },
+    });
+    await expect(readFile(filePath, "utf8")).resolves.toBe(original);
+
+    // 6) Workspace boundary, blocked path, directory, and symlink escape
+    await expect(
+      executeTool(
+        {
+          type: "multi_edit_file",
+          path: "../escape.ts",
+          edits: [{ oldText: "a", newText: "b" }],
+        },
+        workspace,
+      ),
+    ).resolves.toMatchObject({
+      ok: false,
+      error: { code: "PATH_OUTSIDE_WORKSPACE" },
+    });
+
+    await expect(
+      executeTool(
+        {
+          type: "multi_edit_file",
+          path: ".env",
+          edits: [{ oldText: "a", newText: "b" }],
+        },
+        workspace,
+      ),
+    ).resolves.toMatchObject({
+      ok: false,
+      error: { code: "PATH_BLOCKED" },
+    });
+
+    await expect(
+      executeTool(
+        {
+          type: "multi_edit_file",
+          path: "src",
+          edits: [{ oldText: "a", newText: "b" }],
+        },
+        workspace,
+      ),
+    ).resolves.toMatchObject({
+      ok: false,
+      error: { code: "FILE_NOT_REGULAR" },
+    });
+
+    if (process.platform !== "win32") {
+      await symlink(join(outside, "secret.ts"), join(workspace, "linked-multi.ts"));
+      await expect(
+        executeTool(
+          {
+            type: "multi_edit_file",
+            path: "linked-multi.ts",
+            edits: [{ oldText: "s = 1", newText: "s = 2" }],
+          },
+          workspace,
+        ),
+      ).resolves.toMatchObject({
+        ok: false,
+        error: { code: "PATH_OUTSIDE_WORKSPACE" },
+      });
+    }
+
+    // 7) Runtime validation failures
+    expect(
+      validateToolCall({
+        type: "multi_edit_file",
+        path: "src/atomic.ts",
+        edits: [],
+      }),
+    ).toMatchObject({ ok: false, error: { code: "INVALID_TOOL_CALL" } });
+
+    expect(
+      validateToolCall({
+        type: "multi_edit_file",
+        path: "src/atomic.ts",
+        edits: [{ oldText: "", newText: "x" }],
+      }),
+    ).toMatchObject({ ok: false, error: { code: "INVALID_TOOL_CALL" } });
+
+    expect(
+      validateToolCall({
+        type: "multi_edit_file",
+        path: "src/atomic.ts",
+        edits: Array.from({ length: 51 }, (_, i) => ({
+          oldText: `old-${i}`,
+          newText: `new-${i}`,
+        })),
+      }),
+    ).toMatchObject({ ok: false, error: { code: "INVALID_TOOL_CALL" } });
+  });
 });
 
 describe("failure observations", () => {

@@ -23,10 +23,11 @@ The harness, not you, executes tools. You may request multiple tools in one turn
 Use workspace-relative paths only.
 Use find_files, list_files, or search_files to locate relevant code, then read_file
 (with startLine/endLine for large files) before editing unfamiliar code.
-Use write_file to create or replace a complete file, and edit_file for one exact
-replacement in an existing file. Use create_directory to create workspace folders,
-move_file to rename or relocate regular files, and delete_file only when the task
-requires removing a regular workspace file.
+Use write_file to create or replace a complete file, edit_file for one exact
+replacement in an existing file, and multi_edit_file to apply multiple
+non-overlapping exact replacements in one file atomically. Use create_directory
+to create workspace folders, move_file to rename or relocate regular files, and
+delete_file only when the task requires removing a regular workspace file.
 Use git_status, git_diff, and git_log for read-only Git inspection, and use
 run_tests or run_typecheck to verify the project instead of requesting shell
 commands when supported.
@@ -142,6 +143,44 @@ const DEEPSEEK_TOOLS = [
           },
         },
         required: ["path", "oldText", "newText"],
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "multi_edit_file",
+      description:
+        "Atomically apply multiple exact, unique, non-overlapping replacements to one existing workspace file (all-or-nothing).",
+      parameters: {
+        type: "object",
+        properties: {
+          path: {
+            type: "string",
+            description: "Workspace-relative file path.",
+          },
+          edits: {
+            type: "array",
+            description:
+              "Non-empty list of exact replacements matched against the original file content.",
+            items: {
+              type: "object",
+              properties: {
+                oldText: {
+                  type: "string",
+                  description:
+                    "Exact text to replace. It must occur exactly once in the original file.",
+                },
+                newText: {
+                  type: "string",
+                  description: "Replacement text.",
+                },
+              },
+              required: ["oldText", "newText"],
+            },
+          },
+        },
+        required: ["path", "edits"],
       },
     },
   },
