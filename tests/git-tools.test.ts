@@ -12,9 +12,12 @@ import { join } from "node:path";
 import { afterEach, describe, expect, test } from "vitest";
 import { executeCommand } from "../src/execution/command.ts";
 import {
+  parseGitBlamePorcelain,
   parseGitLogOutput,
   parseGitStatusOutput,
+  runGitBlame,
   runGitDiff,
+  runGitShow,
 } from "../src/git/operations.ts";
 import { createModelAdapter } from "../src/model/factory.ts";
 import { validateToolCall } from "../src/tools/contracts.ts";
@@ -96,6 +99,103 @@ describe("typed Git tool contracts", () => {
     expect(
       validateToolCall({ type: "git_log", limit: 2.5 }),
     ).toMatchObject({ ok: false, error: { code: "INVALID_TOOL_CALL" } });
+
+    expect(
+      validateToolCall({ type: "git_show", ref: "HEAD", path: "src/app.ts" }),
+    ).toEqual({
+      ok: true,
+      call: { type: "git_show", ref: "HEAD", path: "src/app.ts" },
+    });
+
+    expect(
+      validateToolCall({ type: "git_show", ref: "--stat" }),
+    ).toMatchObject({ ok: false, error: { code: "INVALID_TOOL_CALL" } });
+
+    expect(
+      validateToolCall({ type: "git_show", ref: "HEAD:.env" }),
+    ).toMatchObject({ ok: false, error: { code: "INVALID_TOOL_CALL" } });
+
+    expect(
+      validateToolCall({ type: "git_show", ref: "HEAD~1 --all" }),
+    ).toMatchObject({ ok: false, error: { code: "INVALID_TOOL_CALL" } });
+
+    expect(
+      validateToolCall({
+        type: "git_blame",
+        path: "src/app.ts",
+        startLine: 2,
+        endLine: 10,
+      }),
+    ).toEqual({
+      ok: true,
+      call: {
+        type: "git_blame",
+        path: "src/app.ts",
+        startLine: 2,
+        endLine: 10,
+      },
+    });
+
+    expect(
+      validateToolCall({
+        type: "git_blame",
+        path: "src/app.ts",
+        startLine: 5,
+        endLine: 3,
+      }),
+    ).toMatchObject({ ok: false, error: { code: "INVALID_TOOL_CALL" } });
+
+    expect(
+      validateToolCall({
+        type: "git_blame",
+        path: "   ",
+      }),
+    ).toMatchObject({ ok: false, error: { code: "INVALID_TOOL_CALL" } });
+  });
+
+  test("parses line-porcelain git blame output deterministically", () => {
+    const sample = [
+      "1111111111111111111111111111111111111111 1 1 1",
+      "author Alice",
+      "author-mail <alice@example.com>",
+      "author-time 1700000000",
+      "author-tz +0000",
+      "summary feat: first line",
+      "filename src/app.ts",
+      "\tconst a = 1;",
+      "2222222222222222222222222222222222222222 2 2 1",
+      "author Bob",
+      "author-mail <bob@example.com>",
+      "author-time 1700003600",
+      "author-tz +0000",
+      "summary fix: second line",
+      "filename src/app.ts",
+      "\tconst b = 2;",
+    ].join("\n");
+
+    expect(parseGitBlamePorcelain(sample, false)).toEqual({
+      lines: [
+        {
+          line: 1,
+          hash: "1111111111111111111111111111111111111111",
+          shortHash: "1111111",
+          author: "Alice",
+          date: new Date(1700000000 * 1000).toISOString(),
+          summary: "feat: first line",
+          text: "const a = 1;",
+        },
+        {
+          line: 2,
+          hash: "2222222222222222222222222222222222222222",
+          shortHash: "2222222",
+          author: "Bob",
+          date: new Date(1700003600 * 1000).toISOString(),
+          summary: "fix: second line",
+          text: "const b = 2;",
+        },
+      ],
+      truncated: false,
+    });
   });
 
   test("parses porcelain status and delimited log output deterministically", () => {
@@ -367,6 +467,229 @@ describe("typed Git tool execution", () => {
     if (bounded.ok) {
       expect(bounded.output.truncated).toBe(true);
       expect(bounded.output.diff.length).toBeLessThanOrEqual(120);
+    }
+  });
+
+  test("inspects commits with git_show, enforces boundaries, and truncates oversized output", async () => {
+    const nonGit = await createTempDir();
+    await expect(
+      executeTool({ type: "git_show", ref: "HEAD" }, nonGit),
+    ).resolves.toMatchObject({
+      ok: false,
+      error: { code: "NOT_A_GIT_REPO" },
+    });
+
+    const workspace = await initGitWorkspace();
+    const outside = await createTempDir();
+    await writeFile(join(outside, "secret.txt"), "top-secret\n", "utf8");
+    await mkdir(join(workspace, "src"));
+    await writeFile(join(workspace, "src", "a.ts"), "export const a = 1;\n", "utf8");
+    await writeFile(join(workspace, "src", "b.ts"), "export const b = 2;\n", "utf8");
+    await runGit(workspace, ["add", "."]);
+    await runGit(workspace, ["commit", "-m", "feat: add a and b"]);
+
+    const fullShow = await executeTool({ type: "git_show", ref: "HEAD" }, workspace);
+    expect(fullShow.ok).toBe(true);
+    if (fullShow.ok) {
+      const output = fullShow.output as { ref: string; output: string; truncated: boolean };
+      expect(output.ref).toBe("HEAD");
+      expect(output.output).toContain("feat: add a and b");
+      expect(output.output).toContain("export const a = 1;");
+      expect(output.output).toContain("export const b = 2;");
+      expect(output.truncated).toBe(false);
+    }
+
+    const scopedShow = await executeTool(
+      { type: "git_show", ref: "HEAD", path: "src/a.ts" },
+      workspace,
+    );
+    expect(scopedShow.ok).toBe(true);
+    if (scopedShow.ok) {
+      const output = scopedShow.output as { path?: string; output: string };
+      expect(output.path).toBe("src/a.ts");
+      expect(output.output).toContain("export const a = 1;");
+      expect(output.output).not.toContain("export const b = 2;");
+    }
+
+    await expect(
+      executeTool({ type: "git_show", ref: "does-not-exist" }, workspace),
+    ).resolves.toMatchObject({
+      ok: false,
+      error: { code: "GIT_FAILED" },
+    });
+
+    await expect(
+      executeTool({ type: "git_show", ref: "HEAD", path: "../outside.txt" }, workspace),
+    ).resolves.toMatchObject({
+      ok: false,
+      error: { code: "PATH_OUTSIDE_WORKSPACE" },
+    });
+
+    await expect(
+      executeTool({ type: "git_show", ref: "HEAD", path: ".env" }, workspace),
+    ).resolves.toMatchObject({
+      ok: false,
+      error: { code: "PATH_BLOCKED" },
+    });
+
+    if (process.platform !== "win32") {
+      await symlink(join(outside, "secret.txt"), join(workspace, "escape-show.txt"));
+      await expect(
+        executeTool({ type: "git_show", ref: "HEAD", path: "escape-show.txt" }, workspace),
+      ).resolves.toMatchObject({
+        ok: false,
+        error: { code: "PATH_OUTSIDE_WORKSPACE" },
+      });
+    }
+
+    const bounded = await runGitShow(workspace, { ref: "HEAD" }, undefined, 80);
+    expect(bounded.ok).toBe(true);
+    if (bounded.ok) {
+      expect(bounded.output.truncated).toBe(true);
+      expect(bounded.output.output.length).toBeLessThanOrEqual(80);
+    }
+  });
+
+  test("inspects line authorship with git_blame, bounds ranges, and enforces boundaries", async () => {
+    const nonGit = await createTempDir();
+    await writeFile(join(nonGit, "plain.txt"), "hello\n", "utf8");
+    await expect(
+      executeTool({ type: "git_blame", path: "plain.txt" }, nonGit),
+    ).resolves.toMatchObject({
+      ok: false,
+      error: { code: "NOT_A_GIT_REPO" },
+    });
+
+    const workspace = await initGitWorkspace();
+    const outside = await createTempDir();
+    await writeFile(join(outside, "secret.txt"), "top-secret\n", "utf8");
+    await mkdir(join(workspace, "src"));
+    await writeFile(join(workspace, "src", "empty.ts"), "", "utf8");
+    await writeFile(
+      join(workspace, "src", "history.ts"),
+      "const first = 1;\nconst second = 2;\n",
+      "utf8",
+    );
+    await runGit(workspace, ["add", "."]);
+    await runGit(workspace, ["commit", "-m", "feat: first two lines"]);
+
+    await writeFile(
+      join(workspace, "src", "history.ts"),
+      "const first = 1;\nconst second = 2;\nconst third = 3;\nconst fourth = 4;\n",
+      "utf8",
+    );
+    await runGit(workspace, ["add", "src/history.ts"]);
+    await runGit(workspace, ["commit", "-m", "feat: add third and fourth lines"]);
+
+    const ranged = await executeTool(
+      { type: "git_blame", path: "src/history.ts", startLine: 2, endLine: 3 },
+      workspace,
+    );
+    expect(ranged.ok).toBe(true);
+    if (ranged.ok) {
+      const output = ranged.output as {
+        path: string;
+        startLine: number;
+        endLine: number;
+        totalLines: number;
+        truncated: boolean;
+        lines: Array<{ line: number; author: string; summary: string; text: string }>;
+      };
+      expect(output.path).toBe("src/history.ts");
+      expect(output.startLine).toBe(2);
+      expect(output.endLine).toBe(3);
+      expect(output.totalLines).toBe(4);
+      expect(output.truncated).toBe(false);
+      expect(output.lines).toMatchObject([
+        {
+          line: 2,
+          author: "Test User",
+          summary: "feat: first two lines",
+          text: "const second = 2;",
+        },
+        {
+          line: 3,
+          author: "Test User",
+          summary: "feat: add third and fourth lines",
+          text: "const third = 3;",
+        },
+      ]);
+    }
+
+    const capped = await runGitBlame(
+      workspace,
+      { path: "src/history.ts", startLine: 1 },
+      undefined,
+      2,
+    );
+    expect(capped.ok).toBe(true);
+    if (capped.ok) {
+      expect(capped.output.lines.map((entry) => entry.line)).toEqual([1, 2]);
+      expect(capped.output.truncated).toBe(true);
+      expect(capped.output.totalLines).toBe(4);
+    }
+
+    const pastEof = await executeTool(
+      { type: "git_blame", path: "src/history.ts", startLine: 10 },
+      workspace,
+    );
+    expect(pastEof).toEqual({
+      ok: true,
+      output: {
+        path: "src/history.ts",
+        startLine: 10,
+        endLine: 9,
+        totalLines: 4,
+        lines: [],
+        truncated: false,
+      },
+    });
+
+    const emptyBlame = await executeTool(
+      { type: "git_blame", path: "src/empty.ts" },
+      workspace,
+    );
+    expect(emptyBlame).toEqual({
+      ok: true,
+      output: {
+        path: "src/empty.ts",
+        startLine: 1,
+        endLine: 0,
+        totalLines: 0,
+        lines: [],
+        truncated: false,
+      },
+    });
+
+    await expect(
+      executeTool({ type: "git_blame", path: "src" }, workspace),
+    ).resolves.toMatchObject({
+      ok: false,
+      error: { code: "FILE_NOT_REGULAR" },
+    });
+
+    await expect(
+      executeTool({ type: "git_blame", path: "../outside.txt" }, workspace),
+    ).resolves.toMatchObject({
+      ok: false,
+      error: { code: "PATH_OUTSIDE_WORKSPACE" },
+    });
+
+    await expect(
+      executeTool({ type: "git_blame", path: ".env" }, workspace),
+    ).resolves.toMatchObject({
+      ok: false,
+      error: { code: "PATH_BLOCKED" },
+    });
+
+    if (process.platform !== "win32") {
+      await symlink(join(outside, "secret.txt"), join(workspace, "escape-blame.txt"));
+      await expect(
+        executeTool({ type: "git_blame", path: "escape-blame.txt" }, workspace),
+      ).resolves.toMatchObject({
+        ok: false,
+        error: { code: "PATH_OUTSIDE_WORKSPACE" },
+      });
     }
   });
 });

@@ -1,3 +1,4 @@
+import { readFile } from "node:fs/promises";
 import { relative } from "node:path";
 import {
   COMMAND_TIMEOUT_MS,
@@ -6,14 +7,18 @@ import {
 } from "../execution/command.ts";
 import type { ToolResult } from "../tools/contracts.ts";
 import {
+  checkRegularFile,
   resolveWorkspaceFile,
   resolveWorkspaceFileForWrite,
 } from "../workspace/files.ts";
 
 export const DEFAULT_GIT_LOG_LIMIT = 10;
+export const MAX_GIT_BLAME_LINES = 200;
 const MAX_GIT_STATUS_ENTRIES = 500;
 const MAX_GIT_DIFF_CHARS = 50_000;
 const MAX_GIT_LOG_OUTPUT_CHARS = 50_000;
+const MAX_GIT_SHOW_CHARS = 50_000;
+const MAX_GIT_BLAME_OUTPUT_CHARS = 100_000;
 
 export type GitStatusEntry = {
   path: string;
@@ -48,6 +53,32 @@ export type GitLogCommit = {
 export type GitLogOutput = {
   path?: string;
   commits: GitLogCommit[];
+  truncated: boolean;
+};
+
+export type GitShowOutput = {
+  ref: string;
+  path?: string;
+  output: string;
+  truncated: boolean;
+};
+
+export type GitBlameLine = {
+  line: number;
+  hash: string;
+  shortHash: string;
+  author: string;
+  date: string;
+  summary: string;
+  text: string;
+};
+
+export type GitBlameOutput = {
+  path: string;
+  startLine: number;
+  endLine: number;
+  totalLines: number;
+  lines: GitBlameLine[];
   truncated: boolean;
 };
 
@@ -390,6 +421,238 @@ export async function runGitLog(
         : { path: pathCheck.relativePath }),
       commits: parsed.commits,
       truncated: parsed.truncated,
+    },
+  };
+}
+
+export function parseGitBlamePorcelain(
+  stdout: string,
+  stdoutTruncated = false,
+): { lines: GitBlameLine[]; truncated: boolean } {
+  const rawLines = stdout.split(/\r?\n/);
+  const lines: GitBlameLine[] = [];
+
+  let currentHash: string | null = null;
+  let currentLineNumber = 0;
+  let author = "";
+  let date = "";
+  let summary = "";
+
+  for (const rawLine of rawLines) {
+    if (currentHash === null) {
+      if (rawLine.length === 0) {
+        continue;
+      }
+
+      const headerMatch = /^([0-9a-f]{40})\s+\d+\s+(\d+)(?:\s+\d+)?$/.exec(
+        rawLine,
+      );
+      if (headerMatch === null) {
+        continue;
+      }
+
+      currentHash = headerMatch[1] ?? "";
+      currentLineNumber = Number(headerMatch[2]);
+      author = "";
+      date = "";
+      summary = "";
+      continue;
+    }
+
+    if (rawLine.startsWith("\t")) {
+      lines.push({
+        line: currentLineNumber,
+        hash: currentHash,
+        shortHash: currentHash.slice(0, 7),
+        author,
+        date,
+        summary,
+        text: rawLine.slice(1),
+      });
+      currentHash = null;
+      continue;
+    }
+
+    if (rawLine.startsWith("author ")) {
+      author = rawLine.slice("author ".length);
+      continue;
+    }
+
+    if (rawLine.startsWith("author-time ")) {
+      const epochSeconds = Number(rawLine.slice("author-time ".length));
+      date = Number.isFinite(epochSeconds)
+        ? new Date(epochSeconds * 1000).toISOString()
+        : "";
+      continue;
+    }
+
+    if (rawLine.startsWith("summary ")) {
+      summary = rawLine.slice("summary ".length);
+    }
+  }
+
+  return {
+    lines,
+    truncated: stdoutTruncated,
+  };
+}
+
+function countTextLines(content: string): number {
+  if (content.length === 0) {
+    return 0;
+  }
+
+  const lines = content.split(/\r?\n/);
+  if (lines.at(-1) === "") {
+    lines.pop();
+  }
+
+  return lines.length;
+}
+
+export async function runGitShow(
+  workspaceRoot: string,
+  options: { ref: string; path?: string },
+  signal?: AbortSignal,
+  outputLimit = MAX_GIT_SHOW_CHARS,
+): Promise<ToolResult<GitShowOutput>> {
+  const pathCheck = await resolveOptionalGitPath(workspaceRoot, options.path);
+
+  if (!pathCheck.ok) {
+    return pathCheck;
+  }
+
+  const args = [
+    "show",
+    "--no-color",
+    "--no-ext-diff",
+    "--no-textconv",
+    options.ref,
+    ...(pathCheck.relativePath === undefined
+      ? []
+      : ["--", pathCheck.relativePath]),
+  ];
+  const result = await executeCommand(
+    "git",
+    args,
+    workspaceRoot,
+    COMMAND_TIMEOUT_MS,
+    outputLimit,
+    signal,
+  );
+
+  if (!result.ok) {
+    return mapGitFailure(result);
+  }
+
+  return {
+    ok: true,
+    output: {
+      ref: options.ref,
+      ...(pathCheck.relativePath === undefined
+        ? {}
+        : { path: pathCheck.relativePath }),
+      output: result.stdout,
+      truncated: result.stdoutTruncated,
+    },
+  };
+}
+
+export async function runGitBlame(
+  workspaceRoot: string,
+  options: { path: string; startLine?: number; endLine?: number },
+  signal?: AbortSignal,
+  maxLines = MAX_GIT_BLAME_LINES,
+): Promise<ToolResult<GitBlameOutput>> {
+  const resolved = await resolveWorkspaceFile(workspaceRoot, options.path);
+
+  if (!resolved.ok) {
+    return resolved;
+  }
+
+  const fileCheck = await checkRegularFile(resolved.path);
+
+  if (!fileCheck.ok) {
+    return fileCheck;
+  }
+
+  const relativePath = relative(workspaceRoot, resolved.path).replaceAll(
+    "\\",
+    "/",
+  );
+  const content = await readFile(resolved.path, "utf8");
+  const totalLines = countTextLines(content);
+  const requestedStart = options.startLine ?? 1;
+  const requestedEnd = options.endLine ?? totalLines;
+
+  if (totalLines === 0 || requestedStart > totalLines) {
+    const repoCheck = await executeCommand(
+      "git",
+      ["rev-parse", "--is-inside-work-tree"],
+      workspaceRoot,
+      COMMAND_TIMEOUT_MS,
+      1_024,
+      signal,
+    );
+
+    if (!repoCheck.ok) {
+      return mapGitFailure(repoCheck);
+    }
+
+    return {
+      ok: true,
+      output: {
+        path: relativePath,
+        startLine: requestedStart,
+        endLine: requestedStart - 1,
+        totalLines,
+        lines: [],
+        truncated: false,
+      },
+    };
+  }
+
+  const cappedEnd = Math.min(
+    requestedEnd,
+    totalLines,
+    requestedStart + maxLines - 1,
+  );
+  const rangeTruncated = cappedEnd < Math.min(requestedEnd, totalLines);
+  const args = [
+    "blame",
+    "--line-porcelain",
+    "-L",
+    `${requestedStart},${cappedEnd}`,
+    "--",
+    relativePath,
+  ];
+  const result = await executeCommand(
+    "git",
+    args,
+    workspaceRoot,
+    COMMAND_TIMEOUT_MS,
+    MAX_GIT_BLAME_OUTPUT_CHARS,
+    signal,
+  );
+
+  if (!result.ok) {
+    return mapGitFailure(result);
+  }
+
+  const parsed = parseGitBlamePorcelain(result.stdout, result.stdoutTruncated);
+
+  return {
+    ok: true,
+    output: {
+      path: relativePath,
+      startLine: requestedStart,
+      endLine:
+        parsed.lines.length === 0
+          ? requestedStart - 1
+          : (parsed.lines.at(-1)?.line ?? cappedEnd),
+      totalLines,
+      lines: parsed.lines,
+      truncated: rangeTruncated || parsed.truncated,
     },
   };
 }

@@ -319,10 +319,13 @@ The original task remains in history for the whole run. DeepSeek tool-call IDs a
 | `move_file` | Move or rename one regular workspace file (refuses overwrite unless `overwrite: true`) |
 | `list_files` | List immediate files and directories in a workspace directory |
 | `find_files` | Recursively find workspace files matching an optional glob pattern (skipping `node_modules`) |
+| `file_info` | Inspect metadata for a workspace file or directory (type, size, line count, binary check, modified timestamp) |
 | `search_files` | Search workspace text files (literal or regex, optional `caseSensitive` and `glob`, skipping `node_modules`) |
 | `git_status` | Inspect the current Git branch plus staged, unstaged, and untracked files (read-only, no shell approval) |
 | `git_diff` | Inspect a bounded read-only Git diff for unstaged or staged changes, optionally scoped to a path |
 | `git_log` | Inspect recent Git commits (1–50), optionally filtered to a workspace path |
+| `git_show` | Inspect a bounded read-only Git commit or revision, optionally scoped to a workspace path |
+| `git_blame` | Inspect bounded per-line Git authorship for a workspace file (up to 200 lines per call, optional line range) |
 | `run_tests` | Run the project's configured test suite (`scripts.test` or `pytest`), optionally scoped to a workspace target, with bounded failure-tail output |
 | `run_typecheck` | Run the project's configured typecheck (`scripts.typecheck` or local `tsc --noEmit`) with bounded output |
 | `shell` | Run an executable and argument array accepted by the command policy |
