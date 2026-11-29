@@ -1,3 +1,8 @@
+import { getDefaultSystemPrompt } from "../../context/instructions.ts";
+import {
+  redactText,
+  redactValue as redactStructuredValue,
+} from "../../context/redaction.ts";
 import { getErrorMessage, isRecord } from "../../shared/runtime.ts";
 import type { ModelAdapter } from "../adapter.ts";
 import type { ReasoningEffort } from "../contracts.ts";
@@ -15,40 +20,6 @@ const MODEL_TIMEOUT_MS = 60_000;
 const MAX_MODEL_ERROR_CHARS = 4_000;
 const MAX_DEBUG_STREAM_CHUNKS = 500;
 const ENDPOINT = "https://api.deepseek.com/chat/completions";
-
-const SYSTEM_PROMPT = `
-You are the reasoning component of a local coding harness.
-
-The harness, not you, executes tools. You may request multiple tools in one turn.
-Use workspace-relative paths only.
-Use find_files, list_files, search_files, or file_info to locate and inspect
-metadata for relevant code, then read_file (with startLine/endLine for large
-files) or batch_read (for reading multiple files in one turn) before editing
-unfamiliar code.
-Use write_file to create or replace a complete file, edit_file for one exact
-replacement in an existing file, and multi_edit_file to apply multiple
-non-overlapping exact replacements in one file atomically. Use create_directory
-to create workspace folders, move_file to rename or relocate regular files, and
-delete_file only when the task requires removing a regular workspace file.
-Use git_status, git_diff, git_log, git_show, and git_blame for read-only Git
-inspection, and use run_tests or run_typecheck to verify the project instead of
-requesting shell commands when supported.
-Use shell only for permitted inspection or test commands. Shell commands may
-request pty: true when terminal output formatting or terminal detection is
-required. The harness may ask the user for approval before execution.
-If a tool fails, inspect its structured error, exit code, stderr, and output;
-explain the root cause in the final answer and choose a recovery action when
-one is available.
-When the task is complete or no tools are needed, respond directly with a concise final answer.
-Do not claim that a tool ran unless its result appears in the conversation.
-`.trim();
-
-const DIRECT_ANSWER_SYSTEM_PROMPT = `
-You answer general informational questions clearly and directly.
-Do not request tools, inspect the workspace, or claim to have performed an
-action. If the question depends on files or a particular project, explain what
-information is missing instead.
-`.trim();
 
 type DeepSeekToolCall = {
   id: string;
@@ -810,28 +781,12 @@ function toDeepSeekMessage(message: ModelMessage): DeepSeekMessage {
 }
 
 function redactSecret(text: string, secret: string): string {
-  return secret.length === 0 ? text : text.split(secret).join("[REDACTED]");
+  return redactText(text, secret.length === 0 ? [] : [secret]).text;
 }
 
 function redactValue(value: unknown, secret: string): unknown {
-  if (typeof value === "string") {
-    return redactSecret(value, secret);
-  }
-
-  if (Array.isArray(value)) {
-    return value.map((item) => redactValue(item, secret));
-  }
-
-  if (isRecord(value)) {
-    return Object.fromEntries(
-      Object.entries(value).map(([key, entry]) => [
-        key,
-        redactValue(entry, secret),
-      ]),
-    );
-  }
-
-  return value;
+  return redactStructuredValue(value, secret.length === 0 ? [] : [secret])
+    .value;
 }
 
 function requestBody(
@@ -840,6 +795,7 @@ function requestBody(
   effort: ReasoningEffort,
   stream: boolean,
   interactionMode: ModelCallOptions["interactionMode"] = "agent",
+  systemPrompt?: string,
 ): Record<string, unknown> {
   return {
     model,
@@ -847,9 +803,9 @@ function requestBody(
       {
         role: "system",
         content:
-          interactionMode === "direct"
-            ? DIRECT_ANSWER_SYSTEM_PROMPT
-            : SYSTEM_PROMPT,
+          systemPrompt !== undefined && systemPrompt.trim().length > 0
+            ? systemPrompt
+            : getDefaultSystemPrompt(interactionMode),
       },
       ...history.map(toDeepSeekMessage),
     ],
@@ -1153,6 +1109,7 @@ export function createDeepSeekAdapter(
               options.effort,
               false,
               callOptions?.interactionMode,
+              callOptions?.systemPrompt,
             ),
           ),
           signal: requestSignal,
@@ -1252,6 +1209,7 @@ export function createDeepSeekAdapter(
               options.effort,
               true,
               callOptions?.interactionMode,
+              callOptions?.systemPrompt,
             ),
           ),
           signal: requestSignal,

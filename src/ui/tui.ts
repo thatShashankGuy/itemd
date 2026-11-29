@@ -13,6 +13,7 @@ import {
   type ConfigurationOptions,
   type ItemDConfiguration,
 } from "../config/configuration.ts";
+import { redactText } from "../context/redaction.ts";
 import type { ModelAdapter } from "../model/adapter.ts";
 import { PROVIDER_CATALOG } from "../model/catalog.ts";
 import { createModelAdapter } from "../model/factory.ts";
@@ -672,9 +673,10 @@ export async function runTui(
       writeLine(io, `Running with ${active.configuration.model}...`);
 
       try {
+        const secrets = collectConfigurationSecrets(active.configuration);
         sessionContext = sessionService.appendMessage(
           sessionContext.session.id,
-          { role: "user", content: line },
+          { role: "user", content: redactText(line, secrets).text },
         );
         let streamedModelStep: number | null = null;
         let streamedModelText = "";
@@ -685,13 +687,13 @@ export async function runTui(
             streamedOutputOpen = false;
           }
         };
-        const secrets = collectConfigurationSecrets(active.configuration);
         const result = await runAgent(
           line,
           active.adapter,
           workspaceRoot,
           {
             ...(options.debug === true ? { debug: true } : {}),
+            context: { secrets },
             tools: {
               shellMode: options.shellMode ?? "ask",
               shellApproval,

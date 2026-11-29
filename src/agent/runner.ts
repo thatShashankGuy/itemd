@@ -2,6 +2,15 @@ import type { AgentRunResult } from "./types.ts";
 import type {
   AgentRuntimeEventHandler,
 } from "./events.ts";
+import type {
+  ContextBudget,
+  ContextCompactor,
+  ContextDiagnostics,
+  ContextSkillEntry,
+  TokenEstimator,
+} from "../context/contracts.ts";
+import { createContextManager } from "../context/manager.ts";
+import { redactText, redactValue } from "../context/redaction.ts";
 import type { ModelAdapter } from "../model/adapter.ts";
 import type {
   ModelCallResult,
@@ -9,11 +18,7 @@ import type {
   ModelMessage,
 } from "../model/types.ts";
 import { selectInteractionMode } from "./interaction-policy.ts";
-import {
-  createContinueMessage,
-  createModelHistory,
-  createToolResultMessage,
-} from "../model/history.ts";
+import { createContinueMessage } from "../model/history.ts";
 import {
   executeTool,
   type ToolExecutionOptions,
@@ -31,10 +36,24 @@ const MAX_CONTINUATION_RETRIES = 2;
 
 export type { AgentRunResult } from "./types.ts";
 
+export type AgentContextOptions = {
+  budget?: Partial<ContextBudget>;
+  skills?: readonly ContextSkillEntry[];
+  additionalInstructions?: readonly string[];
+  estimateTokens?: TokenEstimator;
+  compactor?: ContextCompactor;
+  secrets?: readonly string[];
+  onDiagnostics?: (
+    step: number,
+    diagnostics: ContextDiagnostics,
+  ) => void | Promise<void>;
+};
+
 export type AgentRunOptions = {
   initialMessages?: readonly ModelMessage[];
   maxSteps?: number;
   debug?: boolean;
+  context?: AgentContextOptions;
   onMessage?: (message: ModelMessage) => void | Promise<void>;
   onRuntimeEvent?: AgentRuntimeEventHandler;
   signal?: AbortSignal;
@@ -157,6 +176,7 @@ async function callModel(
   modelOptions: ModelCallOptions,
   step: number,
   runId: string,
+  secrets: readonly string[],
   onRuntimeEvent: AgentRuntimeEventHandler | undefined,
   onEvent: ((event: AgentRunEvent) => void | Promise<void>) | undefined,
 ): Promise<{ result: ModelCallResult; streamedReasoning: boolean }> {
@@ -178,20 +198,21 @@ async function callModel(
           timestamp: new Date().toISOString(),
           type: "model_delta",
           step,
-          text: event.text,
+          text: redactText(event.text, secrets).text,
         });
       } else if (event.type === "reasoning_delta") {
         streamedReasoning = true;
+        const safeReasoning = redactText(event.text, secrets).text;
         await emitRuntimeEvent(onRuntimeEvent, {
           runId,
           timestamp: new Date().toISOString(),
           type: "activity",
           phase: "thinking",
-          message: event.text,
+          message: safeReasoning,
           step,
         });
         if (onEvent !== undefined) {
-          await onEvent({ type: "reasoning", step, text: event.text });
+          await onEvent({ type: "reasoning", step, text: safeReasoning });
         }
       } else if (event.type === "completed") {
         result = event.result;
@@ -205,7 +226,7 @@ async function callModel(
       ok: false,
       error: {
         code: "MODEL_REQUEST_FAILED",
-        message: getErrorMessage(error),
+        message: redactText(getErrorMessage(error), secrets).text,
       },
     };
   }
@@ -241,17 +262,40 @@ export async function runAgent(
   const onRuntimeEvent =
     typeof options === "number" ? undefined : options.onRuntimeEvent;
   const debug = typeof options === "number" ? false : options.debug === true;
+  const contextOptions =
+    typeof options === "number" ? undefined : options.context;
+  const secrets = contextOptions?.secrets ?? [];
   const interactionMode = selectInteractionMode(task);
-  const messages: ModelMessage[] =
-    typeof options === "number" || options.initialMessages === undefined
-      ? createModelHistory(task)
-      : options.initialMessages.map((message) => structuredClone(message));
+  const estimateTokens =
+    contextOptions?.estimateTokens ?? adapter.estimateTokens;
+  const context = createContextManager({
+    task,
+    interactionMode,
+    ...(typeof options === "number" || options.initialMessages === undefined
+      ? {}
+      : { initialMessages: options.initialMessages }),
+    ...(contextOptions?.budget === undefined
+      ? {}
+      : { budget: contextOptions.budget }),
+    ...(contextOptions?.skills === undefined
+      ? {}
+      : { skills: contextOptions.skills }),
+    ...(contextOptions?.additionalInstructions === undefined
+      ? {}
+      : { additionalInstructions: contextOptions.additionalInstructions }),
+    ...(estimateTokens === undefined ? {} : { estimateTokens }),
+    ...(contextOptions?.compactor === undefined
+      ? {}
+      : { compactor: contextOptions.compactor }),
+    ...(secrets.length === 0 ? {} : { secrets }),
+  });
+  const safeTask = context.inspect().task;
   const trace = await createTraceWriter(workspaceRoot);
 
   await writeTraceEvent(trace, {
     type: "run_start",
     timestamp: new Date().toISOString(),
-    task,
+    task: safeTask,
     ...adapter.metadata,
     mode: interactionMode,
     ...(debug ? { debug: true } : {}),
@@ -262,12 +306,18 @@ export async function runAgent(
     runId: trace.id,
     timestamp: new Date().toISOString(),
     type: "run_started",
-    task,
+    task: safeTask,
     metadata: adapter.metadata,
     maxSteps,
   });
 
   if (signal?.aborted) {
+    context.appendRuntimeEvent({
+      eventKind: "cancelled",
+      content: "Task stopped by user",
+      recoverable: true,
+      step: 0,
+    });
     return finishCancelledRun(trace, 0, onRuntimeEvent);
   }
 
@@ -275,25 +325,36 @@ export async function runAgent(
 
   for (let step = 1; step <= maxSteps; step += 1) {
     if (signal?.aborted) {
+      context.appendRuntimeEvent({
+        eventKind: "cancelled",
+        content: "Task stopped by user",
+        recoverable: true,
+        step: step - 1,
+      });
       return finishCancelledRun(trace, step - 1, onRuntimeEvent);
     }
 
+    const builtContext = await context.build();
+    await contextOptions?.onDiagnostics?.(step, builtContext.diagnostics);
+
     const modelStartedAt = Date.now();
-    const modelInput = structuredClone(messages);
+    const modelInput = structuredClone(builtContext.messages);
     const modelCall = await callModel(
       adapter,
-      messages,
+      builtContext.messages,
       signal,
       {
         interactionMode,
+        systemPrompt: builtContext.systemPrompt,
         ...(debug ? { debug: true } : {}),
       },
       step,
       trace.id,
+      secrets,
       onRuntimeEvent,
       onEvent,
     );
-    const modelResult = modelCall.result;
+    const modelResult = redactValue(modelCall.result, secrets).value;
 
     await writeTraceEvent(trace, {
       type: "model_call",
@@ -301,14 +362,27 @@ export async function runAgent(
       step,
       durationMs: Date.now() - modelStartedAt,
       messages: modelInput,
+      context: builtContext.diagnostics,
       result: modelResult,
     });
 
     if (signal?.aborted) {
+      context.appendRuntimeEvent({
+        eventKind: "cancelled",
+        content: "Task stopped by user",
+        recoverable: true,
+        step,
+      });
       return finishCancelledRun(trace, step, onRuntimeEvent);
     }
 
     if (!modelResult.ok) {
+      context.appendRuntimeEvent({
+        eventKind: "model_error",
+        content: `${modelResult.error.code}: ${modelResult.error.message}`,
+        recoverable: true,
+        step,
+      });
       return finishAgentRun(trace, {
         ok: false,
         status: "failed",
@@ -319,22 +393,26 @@ export async function runAgent(
       }, onRuntimeEvent);
     }
 
+    const recordedAssistant = context.appendAssistantTurn(
+      step,
+      modelResult.message,
+    );
+
     if (
       onEvent !== undefined &&
       !modelCall.streamedReasoning &&
-      typeof modelResult.message.reasoning === "string" &&
-      modelResult.message.reasoning.length > 0
+      typeof recordedAssistant.reasoning === "string" &&
+      recordedAssistant.reasoning.length > 0
     ) {
       await onEvent({
         type: "reasoning",
         step,
-        text: modelResult.message.reasoning,
+        text: recordedAssistant.reasoning,
       });
     }
 
-    messages.push(modelResult.message);
     if (onMessage !== undefined) {
-      await onMessage(modelResult.message);
+      await onMessage(recordedAssistant);
     }
 
     if (modelResult.action.type === "final") {
@@ -364,6 +442,12 @@ export async function runAgent(
       }
 
       if (consecutiveContinuations >= MAX_CONTINUATION_RETRIES) {
+        context.appendRuntimeEvent({
+          eventKind: "model_error",
+          content: "INVALID_MODEL_RESPONSE: Model repeatedly returned an empty final response",
+          recoverable: false,
+          step,
+        });
         return finishAgentRun(trace, {
           ok: false,
           status: "failed",
@@ -380,16 +464,25 @@ export async function runAgent(
       consecutiveContinuations += 1;
       const reason = truncated ? "max_tokens" : "empty_response";
       const continueMessage = createContinueMessage(reason);
+      const recordedContinuation = context.appendRuntimeEvent({
+        eventKind: "continuation",
+        reason,
+        content: continueMessage.content ?? "",
+        recoverable: true,
+        step,
+        message: continueMessage,
+      });
+      const emittedContinuation =
+        recordedContinuation.message ?? continueMessage;
       await writeTraceEvent(trace, {
         type: "harness_message",
         timestamp: new Date().toISOString(),
         step,
         reason,
-        message: continueMessage,
+        message: emittedContinuation,
       });
-      messages.push(continueMessage);
       if (onMessage !== undefined) {
-        await onMessage(continueMessage);
+        await onMessage(emittedContinuation);
       }
       continue;
     }
@@ -397,6 +490,12 @@ export async function runAgent(
     consecutiveContinuations = 0;
 
     if (interactionMode === "direct") {
+      context.appendRuntimeEvent({
+        eventKind: "policy_violation",
+        content: "Direct informational mode does not permit tool calls",
+        recoverable: false,
+        step,
+      });
       return finishAgentRun(trace, {
         ok: false,
         status: "failed",
@@ -412,6 +511,12 @@ export async function runAgent(
 
     for (const action of modelResult.action.calls) {
       if (signal?.aborted) {
+        context.appendRuntimeEvent({
+          eventKind: "cancelled",
+          content: "Task stopped by user",
+          recoverable: true,
+          step,
+        });
         return finishCancelledRun(trace, step, onRuntimeEvent);
       }
 
@@ -427,24 +532,29 @@ export async function runAgent(
       const executionOptions: ToolExecutionOptions = {
         ...toolOptions,
         onActivity: async (activity) => {
-          await emitToolActivity(trace, onRuntimeEvent, step, activity);
+          await emitToolActivity(trace, onRuntimeEvent, step, {
+            phase: activity.phase,
+            message: redactText(activity.message, secrets).text,
+          });
           await toolOptions?.onActivity?.(activity);
         },
       };
-      const toolResult = await executeTool(
+      const rawToolResult = await executeTool(
         action.call,
         workspaceRoot,
         signal,
         executionOptions,
       );
+      const redactedRequest = redactValue(action.call, secrets).value;
+      const redactedToolResult = redactValue(rawToolResult, secrets).value;
 
       await writeTraceEvent(trace, {
         type: "tool_call",
         timestamp: new Date().toISOString(),
         step,
         durationMs: Date.now() - toolStartedAt,
-        request: action.call,
-        result: toolResult,
+        request: redactedRequest,
+        result: redactedToolResult,
       });
 
       await emitRuntimeEvent(onRuntimeEvent, {
@@ -455,20 +565,36 @@ export async function runAgent(
         toolCallId: action.id,
         toolName: action.name,
         durationMs: Date.now() - toolStartedAt,
-        result: toolResult,
+        result: redactedToolResult,
       });
 
       if (signal?.aborted) {
+        context.appendRuntimeEvent({
+          eventKind: "cancelled",
+          content: "Task stopped by user",
+          recoverable: true,
+          step,
+        });
         return finishCancelledRun(trace, step, onRuntimeEvent);
       }
 
-      const toolMessage = createToolResultMessage(action, toolResult);
-      messages.push(toolMessage);
+      const observation = context.appendToolObservation(
+        step,
+        action,
+        redactedToolResult,
+      );
       if (onMessage !== undefined) {
-        await onMessage(toolMessage);
+        await onMessage(observation.canonicalMessage);
       }
     }
   }
+
+  context.appendRuntimeEvent({
+    eventKind: "max_steps",
+    content: `Agent reached the ${maxSteps}-step limit`,
+    recoverable: true,
+    step: maxSteps,
+  });
 
   return finishAgentRun(trace, {
     ok: false,
