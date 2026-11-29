@@ -857,6 +857,160 @@ describe("workspace file tools", () => {
       }),
     ).toMatchObject({ ok: false, error: { code: "INVALID_TOOL_CALL" } });
   });
+
+  test("inspects file and directory metadata safely with file_info", async () => {
+    const workspace = await createWorkspace();
+    const outside = await createWorkspace();
+    await mkdir(join(workspace, "src"), { recursive: true });
+    await writeFile(join(outside, "secret.txt"), "top-secret\n", "utf8");
+    await writeFile(join(workspace, ".env"), "API_KEY=123\n", "utf8");
+    await writeFile(
+      join(workspace, "src", "sample.ts"),
+      "const a = 1;\nconst b = 2;\n",
+      "utf8",
+    );
+    await writeFile(join(workspace, "src", "empty.ts"), "", "utf8");
+    await writeFile(
+      join(workspace, "src", "binary.bin"),
+      Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x00, 0x01]),
+    );
+    await writeFile(
+      join(workspace, "src", "oversized.txt"),
+      "x".repeat(205_000),
+      "utf8",
+    );
+
+    const textInfo = await executeTool(
+      { type: "file_info", path: "src/sample.ts" },
+      workspace,
+    );
+    expect(textInfo).toMatchObject({
+      ok: true,
+      output: {
+        path: "src/sample.ts",
+        type: "file",
+        isSymlink: false,
+        sizeBytes: Buffer.byteLength("const a = 1;\nconst b = 2;\n", "utf8"),
+        readableByReadFile: true,
+        lineCount: 2,
+        isBinary: false,
+      },
+    });
+    if (textInfo.ok) {
+      const output = textInfo.output as { modifiedAt: string };
+      expect(Number.isNaN(Date.parse(output.modifiedAt))).toBe(false);
+    }
+
+    await expect(
+      executeTool({ type: "file_info", path: "src/empty.ts" }, workspace),
+    ).resolves.toMatchObject({
+      ok: true,
+      output: {
+        type: "file",
+        sizeBytes: 0,
+        readableByReadFile: true,
+        lineCount: 0,
+        isBinary: false,
+      },
+    });
+
+    await expect(
+      executeTool({ type: "file_info", path: "src/binary.bin" }, workspace),
+    ).resolves.toMatchObject({
+      ok: true,
+      output: {
+        type: "file",
+        sizeBytes: 6,
+        readableByReadFile: true,
+        lineCount: null,
+        isBinary: true,
+      },
+    });
+
+    await expect(
+      executeTool({ type: "file_info", path: "src/oversized.txt" }, workspace),
+    ).resolves.toMatchObject({
+      ok: true,
+      output: {
+        type: "file",
+        sizeBytes: 205_000,
+        readableByReadFile: false,
+        lineCount: null,
+        isBinary: null,
+      },
+    });
+
+    await expect(
+      executeTool({ type: "file_info", path: "src" }, workspace),
+    ).resolves.toMatchObject({
+      ok: true,
+      output: {
+        path: "src",
+        type: "directory",
+        isSymlink: false,
+        readableByReadFile: false,
+        lineCount: null,
+        isBinary: null,
+      },
+    });
+
+    await expect(
+      executeTool({ type: "file_info", path: "src/missing.ts" }, workspace),
+    ).resolves.toMatchObject({
+      ok: false,
+      error: { code: "PATH_NOT_FOUND" },
+    });
+
+    await expect(
+      executeTool({ type: "file_info", path: "../secret.txt" }, workspace),
+    ).resolves.toMatchObject({
+      ok: false,
+      error: { code: "PATH_OUTSIDE_WORKSPACE" },
+    });
+
+    await expect(
+      executeTool({ type: "file_info", path: ".env" }, workspace),
+    ).resolves.toMatchObject({
+      ok: false,
+      error: { code: "PATH_BLOCKED" },
+    });
+
+    if (process.platform !== "win32") {
+      await symlink(
+        join(workspace, "src", "sample.ts"),
+        join(workspace, "src", "alias.ts"),
+      );
+      await expect(
+        executeTool({ type: "file_info", path: "src/alias.ts" }, workspace),
+      ).resolves.toMatchObject({
+        ok: true,
+        output: {
+          type: "file",
+          isSymlink: true,
+          lineCount: 2,
+          isBinary: false,
+        },
+      });
+
+      await symlink(
+        join(outside, "secret.txt"),
+        join(workspace, "escape-info.txt"),
+      );
+      await expect(
+        executeTool({ type: "file_info", path: "escape-info.txt" }, workspace),
+      ).resolves.toMatchObject({
+        ok: false,
+        error: { code: "PATH_OUTSIDE_WORKSPACE" },
+      });
+    }
+
+    expect(
+      validateToolCall({ type: "file_info", path: "   " }),
+    ).toMatchObject({ ok: false, error: { code: "INVALID_TOOL_CALL" } });
+    expect(
+      validateToolCall({ type: "file_info", path: "a\0b" }),
+    ).toMatchObject({ ok: false, error: { code: "INVALID_TOOL_CALL" } });
+  });
 });
 
 describe("failure observations", () => {

@@ -21,16 +21,17 @@ You are the reasoning component of a local coding harness.
 
 The harness, not you, executes tools. You may request multiple tools in one turn.
 Use workspace-relative paths only.
-Use find_files, list_files, or search_files to locate relevant code, then read_file
-(with startLine/endLine for large files) before editing unfamiliar code.
+Use find_files, list_files, search_files, or file_info to locate and inspect
+metadata for relevant code, then read_file (with startLine/endLine for large
+files) before editing unfamiliar code.
 Use write_file to create or replace a complete file, edit_file for one exact
 replacement in an existing file, and multi_edit_file to apply multiple
 non-overlapping exact replacements in one file atomically. Use create_directory
 to create workspace folders, move_file to rename or relocate regular files, and
 delete_file only when the task requires removing a regular workspace file.
-Use git_status, git_diff, and git_log for read-only Git inspection, and use
-run_tests or run_typecheck to verify the project instead of requesting shell
-commands when supported.
+Use git_status, git_diff, git_log, git_show, and git_blame for read-only Git
+inspection, and use run_tests or run_typecheck to verify the project instead of
+requesting shell commands when supported.
 Use shell only for permitted inspection or test commands. Shell commands may
 request pty: true when terminal output formatting or terminal detection is
 required. The harness may ask the user for approval before execution.
@@ -294,6 +295,24 @@ const DEEPSEEK_TOOLS = [
   {
     type: "function",
     function: {
+      name: "file_info",
+      description:
+        "Inspect metadata for a workspace file or directory (type, size in bytes, line count for readable text files, binary detection, modified timestamp) before reading.",
+      parameters: {
+        type: "object",
+        properties: {
+          path: {
+            type: "string",
+            description: "Workspace-relative file or directory path.",
+          },
+        },
+        required: ["path"],
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
       name: "search_files",
       description:
         "Search workspace text files (skipping node_modules) for a literal string or regular expression, returning matching paths, line numbers, and lines.",
@@ -376,6 +395,56 @@ const DEEPSEEK_TOOLS = [
             description: "Optional workspace-relative file or directory path to filter commit history.",
           },
         },
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "git_show",
+      description:
+        "Inspect a bounded read-only Git commit or revision (metadata and patch), optionally scoped to one workspace path.",
+      parameters: {
+        type: "object",
+        properties: {
+          ref: {
+            type: "string",
+            description:
+              "Git revision such as HEAD, HEAD~1, a commit hash, branch, or tag (no whitespace, ':', or leading '-').",
+          },
+          path: {
+            type: "string",
+            description:
+              "Optional workspace-relative file or directory path to filter the commit output.",
+          },
+        },
+        required: ["ref"],
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "git_blame",
+      description:
+        "Inspect bounded per-line Git authorship (commit hash, author, timestamp, summary, and text) for a workspace file, up to 200 lines per call.",
+      parameters: {
+        type: "object",
+        properties: {
+          path: {
+            type: "string",
+            description: "Workspace-relative path of an existing regular file.",
+          },
+          startLine: {
+            type: "integer",
+            description: "Optional 1-indexed starting line number (inclusive).",
+          },
+          endLine: {
+            type: "integer",
+            description: "Optional 1-indexed ending line number (inclusive).",
+          },
+        },
+        required: ["path"],
       },
     },
   },
