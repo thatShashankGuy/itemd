@@ -73,6 +73,13 @@ export type ToolCall =
       path?: string;
     }
   | {
+      type: "run_tests";
+      target?: string;
+    }
+  | {
+      type: "run_typecheck";
+    }
+  | {
       type: "shell";
       executable: string;
       args: string[];
@@ -108,6 +115,7 @@ export type ToolError = {
     | "COMMAND_APPROVAL_REQUIRED"
     | "COMMAND_CANCELLED"
     | "COMMAND_TIMED_OUT"
+    | "CHECK_NOT_CONFIGURED"
     | "NOT_A_GIT_REPO"
     | "GIT_FAILED"
     | "WEB_SEARCH_DISABLED"
@@ -587,6 +595,41 @@ export function validateToolCall(input: unknown): ValidationResult {
           type: "git_log",
           ...(input.limit === undefined ? {} : { limit: input.limit }),
           ...(input.path === undefined ? {} : { path: input.path }),
+        },
+      };
+    }
+
+    case "run_tests": {
+      if (input.target !== undefined && typeof input.target !== "string") {
+        return invalidToolCall("run_tests.target must be a string when provided");
+      }
+
+      if (
+        typeof input.target === "string" &&
+        (input.target.trim().length === 0 ||
+          input.target.length > MAX_ARGUMENT_CHARS ||
+          input.target.includes("\0") ||
+          input.target.trimStart().startsWith("-"))
+      ) {
+        return invalidToolCall(
+          "run_tests.target must be a valid workspace-relative path and must not start with '-'",
+        );
+      }
+
+      return {
+        ok: true,
+        call: {
+          type: "run_tests",
+          ...(input.target === undefined ? {} : { target: input.target }),
+        },
+      };
+    }
+
+    case "run_typecheck": {
+      return {
+        ok: true,
+        call: {
+          type: "run_typecheck",
         },
       };
     }
