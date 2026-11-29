@@ -311,6 +311,7 @@ The original task remains in history for the whole run. DeepSeek tool-call IDs a
 | Tool | Purpose |
 | --- | --- |
 | `read_file` | Read one UTF-8 workspace file (full file or targeted `startLine`/`endLine` range) |
+| `batch_read` | Read up to 20 UTF-8 workspace files (full files or line ranges) in one turn with per-file error isolation and bounded total output |
 | `write_file` | Create a file or replace an existing regular file with complete UTF-8 content |
 | `edit_file` | Replace one exact, unique text occurrence in an existing file |
 | `multi_edit_file` | Atomically apply multiple exact, unique, non-overlapping replacements in one existing file (all-or-nothing) |

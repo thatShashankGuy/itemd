@@ -28,6 +28,7 @@ import {
 import { getErrorMessage } from "../shared/runtime.ts";
 import {
   type ToolCall,
+  type ToolError,
   type ToolResult,
   validateToolCall,
 } from "./contracts.ts";
@@ -52,6 +53,7 @@ import type { SearchProvider } from "../web/provider.ts";
 const MAX_LIST_ENTRIES = 500;
 const MAX_FIND_ENTRIES = 500;
 const MAX_READ_RANGE_LINES = 500;
+const MAX_BATCH_READ_TOTAL_CHARS = 150_000;
 const MAX_SEARCH_MATCHES = 200;
 const MAX_SEARCH_OUTPUT_CHARS = 50_000;
 
@@ -107,6 +109,28 @@ type FileInfoResult = {
   readableByReadFile: boolean;
   lineCount: number | null;
   isBinary: boolean | null;
+};
+
+type BatchReadEntryResult =
+  | {
+      path: string;
+      ok: true;
+      content: string;
+      startLine?: number;
+      endLine?: number;
+      totalLines?: number;
+      truncated: boolean;
+    }
+  | {
+      path: string;
+      ok: false;
+      error: ToolError;
+    };
+
+type BatchReadResult = {
+  results: BatchReadEntryResult[];
+  totalChars: number;
+  truncated: boolean;
 };
 
 function splitFileLines(content: string): string[] {
@@ -245,6 +269,86 @@ async function executeReadFile(
       },
     };
   }
+}
+
+async function executeBatchRead(
+  call: Extract<ToolCall, { type: "batch_read" }>,
+  workspaceRoot: string,
+  totalCharLimit = MAX_BATCH_READ_TOTAL_CHARS,
+): Promise<ToolResult<BatchReadResult>> {
+  const rawResults = await Promise.all(
+    call.files.map((file) =>
+      executeReadFile(
+        {
+          type: "read_file",
+          path: file.path,
+          ...(file.startLine === undefined
+            ? {}
+            : { startLine: file.startLine }),
+          ...(file.endLine === undefined ? {} : { endLine: file.endLine }),
+        },
+        workspaceRoot,
+      ),
+    ),
+  );
+
+  let remainingChars = totalCharLimit;
+  let totalChars = 0;
+  let batchTruncated = false;
+  const results: BatchReadEntryResult[] = [];
+
+  for (let index = 0; index < call.files.length; index += 1) {
+    const request = call.files[index]!;
+    const readResult = rawResults[index]!;
+
+    if (!readResult.ok) {
+      results.push({
+        path: request.path,
+        ok: false,
+        error: readResult.error,
+      });
+      continue;
+    }
+
+    const output = readResult.output;
+    const rangeOutput = typeof output === "string" ? null : output;
+    let content = typeof output === "string" ? output : output.content;
+    let entryTruncated = rangeOutput === null ? false : rangeOutput.truncated;
+
+    if (content.length > remainingChars) {
+      content = content.slice(0, remainingChars);
+      entryTruncated = true;
+      batchTruncated = true;
+    } else if (entryTruncated) {
+      batchTruncated = true;
+    }
+
+    remainingChars -= content.length;
+    totalChars += content.length;
+
+    results.push({
+      path: request.path,
+      ok: true,
+      content,
+      ...(rangeOutput === null
+        ? {}
+        : {
+            startLine: rangeOutput.startLine,
+            endLine: rangeOutput.endLine,
+            totalLines: rangeOutput.totalLines,
+          }),
+      truncated: entryTruncated,
+    });
+  }
+
+  return {
+    ok: true,
+    output: {
+      results,
+      totalChars,
+      truncated: batchTruncated,
+    },
+  };
 }
 
 async function executeWriteFile(
@@ -1223,6 +1327,9 @@ export async function executeTool(
   switch (validation.call.type) {
     case "read_file":
       return executeReadFile(validation.call, workspaceRoot);
+
+    case "batch_read":
+      return executeBatchRead(validation.call, workspaceRoot);
 
     case "write_file":
       return executeWriteFile(validation.call, workspaceRoot);

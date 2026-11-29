@@ -5,6 +5,7 @@ const MAX_TOOL_ARGUMENTS = 100;
 const MAX_ARGUMENT_CHARS = 4_096;
 const MAX_EDIT_TEXT_CHARS = 200_000;
 export const MAX_MULTI_EDITS = 50;
+export const MAX_BATCH_READ_FILES = 20;
 const MAX_SEARCH_QUERY_CHARS = 500;
 const MAX_GLOB_PATTERN_CHARS = 200;
 export const MAX_FIND_DEPTH = 20;
@@ -16,12 +17,22 @@ export type FileTextEdit = {
   newText: string;
 };
 
+export type BatchReadRequest = {
+  path: string;
+  startLine?: number;
+  endLine?: number;
+};
+
 export type ToolCall =
   | {
       type: "read_file";
       path: string;
       startLine?: number;
       endLine?: number;
+    }
+  | {
+      type: "batch_read";
+      files: BatchReadRequest[];
     }
   | {
       type: "write_file";
@@ -259,6 +270,92 @@ export function validateToolCall(input: unknown): ValidationResult {
             ? {}
             : { startLine: input.startLine }),
           ...(input.endLine === undefined ? {} : { endLine: input.endLine }),
+        },
+      };
+    }
+
+    case "batch_read": {
+      if (!Array.isArray(input.files)) {
+        return invalidToolCall("batch_read.files must be an array");
+      }
+
+      if (input.files.length === 0) {
+        return invalidToolCall("batch_read.files must not be empty");
+      }
+
+      if (input.files.length > MAX_BATCH_READ_FILES) {
+        return invalidToolCall(
+          `batch_read.files cannot exceed ${MAX_BATCH_READ_FILES} entries`,
+        );
+      }
+
+      const files: BatchReadRequest[] = [];
+
+      for (let index = 0; index < input.files.length; index += 1) {
+        const entry: unknown = input.files[index];
+
+        if (!isRecord(entry) || typeof entry.path !== "string") {
+          return invalidToolCall(
+            `batch_read.files[${index}] requires a string path`,
+          );
+        }
+
+        if (
+          entry.path.trim().length === 0 ||
+          entry.path.length > MAX_ARGUMENT_CHARS ||
+          entry.path.includes("\0")
+        ) {
+          return invalidToolCall(
+            `batch_read.files[${index}].path must be a valid non-empty path`,
+          );
+        }
+
+        if (
+          entry.startLine !== undefined &&
+          (typeof entry.startLine !== "number" ||
+            !Number.isInteger(entry.startLine) ||
+            entry.startLine < 1)
+        ) {
+          return invalidToolCall(
+            `batch_read.files[${index}].startLine must be a positive integer when provided`,
+          );
+        }
+
+        if (
+          entry.endLine !== undefined &&
+          (typeof entry.endLine !== "number" ||
+            !Number.isInteger(entry.endLine) ||
+            entry.endLine < 1)
+        ) {
+          return invalidToolCall(
+            `batch_read.files[${index}].endLine must be a positive integer when provided`,
+          );
+        }
+
+        if (
+          typeof entry.startLine === "number" &&
+          typeof entry.endLine === "number" &&
+          entry.endLine < entry.startLine
+        ) {
+          return invalidToolCall(
+            `batch_read.files[${index}].endLine must be greater than or equal to startLine`,
+          );
+        }
+
+        files.push({
+          path: entry.path,
+          ...(entry.startLine === undefined
+            ? {}
+            : { startLine: entry.startLine }),
+          ...(entry.endLine === undefined ? {} : { endLine: entry.endLine }),
+        });
+      }
+
+      return {
+        ok: true,
+        call: {
+          type: "batch_read",
+          files,
         },
       };
     }

@@ -23,7 +23,8 @@ The harness, not you, executes tools. You may request multiple tools in one turn
 Use workspace-relative paths only.
 Use find_files, list_files, search_files, or file_info to locate and inspect
 metadata for relevant code, then read_file (with startLine/endLine for large
-files) before editing unfamiliar code.
+files) or batch_read (for reading multiple files in one turn) before editing
+unfamiliar code.
 Use write_file to create or replace a complete file, edit_file for one exact
 replacement in an existing file, and multi_edit_file to apply multiple
 non-overlapping exact replacements in one file atomically. Use create_directory
@@ -96,6 +97,45 @@ const DEEPSEEK_TOOLS = [
           },
         },
         required: ["path"],
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "batch_read",
+      description:
+        "Read up to 20 UTF-8 workspace files (full files or targeted line ranges) in one turn with per-file error isolation and a bounded combined output budget.",
+      parameters: {
+        type: "object",
+        properties: {
+          files: {
+            type: "array",
+            description:
+              "Non-empty list of up to 20 workspace file read requests.",
+            items: {
+              type: "object",
+              properties: {
+                path: {
+                  type: "string",
+                  description: "Workspace-relative file path.",
+                },
+                startLine: {
+                  type: "integer",
+                  description:
+                    "Optional 1-indexed starting line number (inclusive).",
+                },
+                endLine: {
+                  type: "integer",
+                  description:
+                    "Optional 1-indexed ending line number (inclusive).",
+                },
+              },
+              required: ["path"],
+            },
+          },
+        },
+        required: ["files"],
       },
     },
   },

@@ -218,6 +218,7 @@ describe("DeepSeek adapter requests", () => {
 
     expect(requestBody?.tools?.map((tool) => tool.function?.name)).toEqual([
       "read_file",
+      "batch_read",
       "write_file",
       "edit_file",
       "multi_edit_file",
