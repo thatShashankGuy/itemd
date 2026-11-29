@@ -377,6 +377,10 @@ Web access:
 - Bounds fetched page text to 20,000 normalized characters.
 - Allows only public `http` and `https` URLs without embedded credentials.
 
+## Context management
+
+Before every model call, itemD builds a bounded, redacted model view from canonical history, system instructions, optional skills, tool observations, and runtime events. See [docs/context-management.md](docs/context-management.md) for budgeting defaults, deterministic ordering and truncation rules, secret redaction, trace diagnostics, and the `ContextCompactor` extension point.
+
 ## Tracing and replay
 
 Traces are append-only JSON Lines files under:
@@ -406,8 +410,14 @@ itemD/
 ├── main.ts                         # OpenTUI CLI entrypoint and public exports
 ├── src/
 │   ├── agent/
-│   │   ├── runner.ts               # Loop, history, completion, step limit
+│   │   ├── runner.ts               # Loop, completion, step limit, context orchestration
 │   │   └── types.ts                # Agent result contracts
+│   ├── context/
+│   │   ├── contracts.ts            # Context entry, budget, compaction, and diagnostic types
+│   │   ├── instructions.ts         # Provider-neutral system prompt and skills formatting
+│   │   ├── manager.ts              # Canonical history vs. bounded model view builder
+│   │   ├── redaction.ts            # Shared secret and credential redaction boundary
+│   │   └── truncation.ts           # Deterministic truncation and failure preservation
 │   ├── execution/
 │   │   ├── command.ts              # Bounded child-process execution
 │   │   └── project-checks.ts       # Typed project test and typecheck runners
@@ -438,6 +448,8 @@ itemD/
 ├── package.json                    # Runtime and verification scripts
 ├── package-lock.json               # Reproducible tool versions
 ├── tsconfig.json                   # Strict TypeScript configuration
+├── docs/
+│   └── context-management.md       # Budgeting, ordering, truncation, and compaction guide
 ├── README.md                       # Project documentation
 ├── feature-tracker.md              # Unfinished work and future pipeline
 ├── .env                            # Ignored DeepSeek configuration
