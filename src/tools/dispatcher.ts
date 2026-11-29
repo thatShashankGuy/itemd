@@ -15,6 +15,10 @@ import {
   type CommandResult,
 } from "../execution/command.ts";
 import {
+  runProjectTests,
+  runProjectTypecheck,
+} from "../execution/project-checks.ts";
+import {
   runGitDiff,
   runGitLog,
   runGitStatus,
@@ -1055,6 +1059,22 @@ export async function executeTool(
 
     case "git_log":
       return runGitLog(workspaceRoot, validation.call, signal);
+
+    case "run_tests":
+      await emitToolActivity(options, {
+        phase: "executing_tool",
+        message: validation.call.target
+          ? `Running tests (${validation.call.target})`
+          : "Running project tests",
+      });
+      return runProjectTests(workspaceRoot, validation.call, signal);
+
+    case "run_typecheck":
+      await emitToolActivity(options, {
+        phase: "executing_tool",
+        message: "Running project typecheck",
+      });
+      return runProjectTypecheck(workspaceRoot, signal);
 
     case "shell":
       return executeShell(validation.call, workspaceRoot, signal, options);

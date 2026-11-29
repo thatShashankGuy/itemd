@@ -322,6 +322,8 @@ The original task remains in history for the whole run. DeepSeek tool-call IDs a
 | `git_status` | Inspect the current Git branch plus staged, unstaged, and untracked files (read-only, no shell approval) |
 | `git_diff` | Inspect a bounded read-only Git diff for unstaged or staged changes, optionally scoped to a path |
 | `git_log` | Inspect recent Git commits (1–50), optionally filtered to a workspace path |
+| `run_tests` | Run the project's configured test suite (`scripts.test` or `pytest`), optionally scoped to a workspace target, with bounded failure-tail output |
+| `run_typecheck` | Run the project's configured typecheck (`scripts.typecheck` or local `tsc --noEmit`) with bounded output |
 | `shell` | Run an executable and argument array accepted by the command policy |
 | `web_search` | Search the public web and return up to five normalized results |
 | `web_fetch` | Fetch bounded text from one public URL returned by search |
@@ -402,7 +404,8 @@ itemD/
 │   │   ├── runner.ts               # Loop, history, completion, step limit
 │   │   └── types.ts                # Agent result contracts
 │   ├── execution/
-│   │   └── command.ts              # Bounded child-process execution
+│   │   ├── command.ts              # Bounded child-process execution
+│   │   └── project-checks.ts       # Typed project test and typecheck runners
 │   ├── git/
 │   │   └── operations.ts           # Typed read-only Git inspection tools
 │   ├── model/

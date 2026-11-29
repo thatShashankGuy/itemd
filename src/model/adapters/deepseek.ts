@@ -27,8 +27,9 @@ Use write_file to create or replace a complete file, and edit_file for one exact
 replacement in an existing file. Use create_directory to create workspace folders,
 move_file to rename or relocate regular files, and delete_file only when the task
 requires removing a regular workspace file.
-Use git_status, git_diff, and git_log for read-only Git inspection instead of
-requesting shell commands.
+Use git_status, git_diff, and git_log for read-only Git inspection, and use
+run_tests or run_typecheck to verify the project instead of requesting shell
+commands when supported.
 Use shell only for permitted inspection or test commands. Shell commands may
 request pty: true when terminal output formatting or terminal detection is
 required. The harness may ask the user for approval before execution.
@@ -336,6 +337,36 @@ const DEEPSEEK_TOOLS = [
             description: "Optional workspace-relative file or directory path to filter commit history.",
           },
         },
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "run_tests",
+      description:
+        "Run the project's configured test command (package.json scripts.test or pytest) with bounded failure-tail output and no shell approval prompt.",
+      parameters: {
+        type: "object",
+        properties: {
+          target: {
+            type: "string",
+            description:
+              "Optional workspace-relative test file or directory path to scope the test run.",
+          },
+        },
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "run_typecheck",
+      description:
+        "Run the project's configured typecheck command (package.json scripts.typecheck or local tsc --noEmit) with bounded output and no shell approval prompt.",
+      parameters: {
+        type: "object",
+        properties: {},
       },
     },
   },
