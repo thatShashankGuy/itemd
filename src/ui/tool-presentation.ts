@@ -1,5 +1,6 @@
 import type { AgentRuntimeEvent } from "../agent/events.ts";
 import type { ItemDConfiguration } from "../config/configuration.ts";
+import { redactText } from "../context/redaction.ts";
 import { isRecord } from "../shared/runtime.ts";
 
 const MAX_TRANSCRIPT_DETAIL_CHARS = 180;
@@ -8,20 +9,6 @@ const MAX_ACTIVITY_DETAIL_CHARS = 100;
 const ANSI_ESCAPE_PATTERN =
   // eslint-disable-next-line no-control-regex
   /\u001B(?:\][^\u0007\u001B]*(?:\u0007|\u001B\\)|\[[0-?]*[ -/]*[@-~])/g;
-
-const REDACTION_PATTERNS: ReadonlyArray<readonly [RegExp, string]> = [
-  [/\b(Bearer)\s+[A-Za-z0-9._~+/=-]{4,}/gi, "$1 [REDACTED]"],
-  [/(Authorization\s*:\s*)(?:Basic|Token|Bearer)\s+\S+/gi, "$1[REDACTED]"],
-  [/\bsk-[A-Za-z0-9_-]{8,}\b/g, "[REDACTED]"],
-  [
-    /\b([A-Z0-9_]*(?:API_KEY|SECRET|TOKEN|PASSWORD)\s*=\s*)([^\s"'`]+)/gi,
-    "$1[REDACTED]",
-  ],
-  [
-    /([?&](?:api_key|apikey|token|key|secret|password)=)([^&\s]+)/gi,
-    "$1[REDACTED]",
-  ],
-];
 
 export type ToolFinishedEvent = Extract<
   AgentRuntimeEvent,
@@ -63,17 +50,8 @@ export function sanitizeToolDiagnostic(
   maxChars: number,
   secrets: readonly string[] = [],
 ): string {
-  let sanitized = text.replace(ANSI_ESCAPE_PATTERN, "");
-
-  for (const secret of secrets) {
-    if (secret.length > 0) {
-      sanitized = sanitized.split(secret).join("[REDACTED]");
-    }
-  }
-
-  for (const [pattern, replacement] of REDACTION_PATTERNS) {
-    sanitized = sanitized.replace(pattern, replacement);
-  }
+  const withoutAnsi = text.replace(ANSI_ESCAPE_PATTERN, "");
+  const sanitized = redactText(withoutAnsi, secrets).text;
 
   const collapsed = sanitized.replace(/\s+/g, " ").trim();
 
