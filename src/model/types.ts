@@ -13,6 +13,7 @@ export type InteractionMode = "direct" | "agent";
 
 export type ModelCallOptions = {
   interactionMode: InteractionMode;
+  systemPrompt?: string;
   debug?: boolean;
 };
 

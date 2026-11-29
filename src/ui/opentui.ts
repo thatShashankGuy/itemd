@@ -28,6 +28,7 @@ import {
   type ConfigurationOptions,
   type ItemDConfiguration,
 } from "../config/configuration.ts";
+import { redactText } from "../context/redaction.ts";
 import { runBrowserSetup } from "../config/browser-setup.ts";
 import type { ModelAdapter } from "../model/adapter.ts";
 import type { ModelMessage } from "../model/types.ts";
@@ -2066,15 +2067,17 @@ export async function runOpenTui(options: OpenTuiOptions): Promise<void> {
         tipScheduler.start();
       }
       resetLiveAssistant();
+      const secrets = collectConfigurationSecrets(active.configuration);
       sessionContext = sessionService.appendMessage(
         sessionContext.session.id,
-        { role: "user", content: line },
+        { role: "user", content: redactText(line, secrets).text },
       );
       const runOptions = {
         ...(runController === null
           ? {}
           : { signal: runController.signal }),
         ...(options.debug === true ? { debug: true } : {}),
+        context: { secrets },
         tools: {
           shellMode: options.shellMode ?? "ask",
           shellApproval,

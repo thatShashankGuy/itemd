@@ -9,6 +9,7 @@ import {
 } from "node:fs/promises";
 import { join } from "node:path";
 import type { AgentRunResult } from "../agent/types.ts";
+import type { ContextDiagnostics } from "../context/contracts.ts";
 import type {
   ModelCallResult,
   InteractionMode,
@@ -45,6 +46,7 @@ type TraceEvent =
       step: number;
       durationMs: number;
       messages: ModelMessage[];
+      context?: ContextDiagnostics;
       result: ModelCallResult;
     }
   | {
@@ -262,6 +264,65 @@ export function formatReplayEvent(
     const lines = [
       `step ${String(event.step ?? "?")} • model call • ${String(event.durationMs ?? "?")}ms`,
     ];
+
+    if (isRecord(event.context)) {
+      const estimatedTokens =
+        typeof event.context.estimatedTokens === "number"
+          ? event.context.estimatedTokens
+          : undefined;
+      const maxTotalTokens =
+        typeof event.context.maxTotalTokens === "number"
+          ? event.context.maxTotalTokens
+          : undefined;
+      const utilizationRatio =
+        typeof event.context.utilizationRatio === "number"
+          ? event.context.utilizationRatio
+          : undefined;
+      const budgetPressure = event.context.budgetPressure === true;
+      const droppedEntryCount =
+        typeof event.context.droppedEntryCount === "number"
+          ? event.context.droppedEntryCount
+          : 0;
+      const truncatedCount = Array.isArray(event.context.truncatedToolOutputs)
+        ? event.context.truncatedToolOutputs.length
+        : 0;
+      const compacted = event.context.compacted === true;
+      const compactedEntryCount =
+        typeof event.context.compactedEntryCount === "number"
+          ? event.context.compactedEntryCount
+          : 0;
+
+      if (
+        budgetPressure ||
+        droppedEntryCount > 0 ||
+        truncatedCount > 0 ||
+        compacted
+      ) {
+        const flags: string[] = [];
+        if (utilizationRatio !== undefined) {
+          flags.push(`${Math.round(utilizationRatio * 100)}%`);
+        }
+        if (budgetPressure) {
+          flags.push("budget pressure");
+        }
+        if (droppedEntryCount > 0) {
+          flags.push(`${droppedEntryCount} dropped`);
+        }
+        if (truncatedCount > 0) {
+          flags.push(`${truncatedCount} truncated`);
+        }
+        if (compacted) {
+          flags.push(`compacted ${compactedEntryCount}`);
+        }
+        const tokenLabel =
+          estimatedTokens !== undefined && maxTotalTokens !== undefined
+            ? `${estimatedTokens}/${maxTotalTokens} est. tokens`
+            : "context";
+        lines.push(
+          `context: ${tokenLabel}${flags.length > 0 ? ` (${flags.join(" · ")})` : ""}`,
+        );
+      }
+    }
 
     if (message !== undefined && typeof message.reasoning === "string") {
       lines.push(

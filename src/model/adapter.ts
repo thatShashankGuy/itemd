@@ -1,3 +1,4 @@
+import type { TokenEstimator } from "../context/contracts.ts";
 import type { ProviderSelectionError } from "./contracts.ts";
 import type {
   ModelCallResult,
@@ -9,6 +10,7 @@ import type {
 
 export interface ModelAdapter {
   readonly metadata: ModelMetadata;
+  readonly estimateTokens?: TokenEstimator;
   call(
     history: readonly ModelMessage[],
     signal?: AbortSignal,

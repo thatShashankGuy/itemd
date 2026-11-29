@@ -16,6 +16,7 @@ import {
   type ConfigurationOptions,
   type ItemDConfiguration,
 } from "../config/configuration.ts";
+import { redactText } from "../context/redaction.ts";
 import { runBrowserSetup, openBrowserUrl } from "../config/browser-setup.ts";
 import type { ModelAdapter } from "../model/adapter.ts";
 import type { ModelMessage } from "../model/types.ts";
@@ -800,12 +801,17 @@ export async function runWeb(options: WebOptions): Promise<void> {
   };
   const startTask = (task: string): void => {
     if (busy) { emitLog("itemD is already running a task.", "busy  ", "warning"); return; }
-    sessionContext = sessionService.appendMessage(sessionContext.session.id, { role: "user", content: task });
+    const secrets = collectConfigurationSecrets(active.configuration);
+    sessionContext = sessionService.appendMessage(sessionContext.session.id, {
+      role: "user",
+      content: redactText(task, secrets).text,
+    });
     busy = true; activeController = new AbortController(); emit({ type: "status", status: "running" }); emitState();
     const controller = activeController;
     void runAgent(task, active.adapter, options.workspaceRoot, {
       signal: controller.signal,
       ...(options.debug === true ? { debug: true } : {}),
+      context: { secrets },
       tools: active.webSearchProvider === undefined ? {} : { webSearchProvider: active.webSearchProvider },
       initialMessages: sessionContext.messages,
       onMessage: (message: ModelMessage): void => {
