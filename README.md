@@ -314,6 +314,8 @@ The original task remains in history for the whole run. DeepSeek tool-call IDs a
 | `write_file` | Create a file or replace an existing regular file with complete UTF-8 content |
 | `edit_file` | Replace one exact, unique text occurrence in an existing file |
 | `delete_file` | Delete one existing regular workspace file |
+| `create_directory` | Create a workspace directory (and missing parents) safely inside workspace boundaries |
+| `move_file` | Move or rename one regular workspace file (refuses overwrite unless `overwrite: true`) |
 | `list_files` | List immediate files and directories in a workspace directory |
 | `find_files` | Recursively find workspace files matching an optional glob pattern (skipping `node_modules`) |
 | `search_files` | Search workspace text files (literal or regex, optional `caseSensitive` and `glob`, skipping `node_modules`) |

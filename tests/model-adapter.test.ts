@@ -221,6 +221,8 @@ describe("DeepSeek adapter requests", () => {
       "write_file",
       "edit_file",
       "delete_file",
+      "create_directory",
+      "move_file",
       "list_files",
       "find_files",
       "search_files",
