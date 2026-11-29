@@ -19,8 +19,10 @@ import {
   runProjectTypecheck,
 } from "../execution/project-checks.ts";
 import {
+  runGitBlame,
   runGitDiff,
   runGitLog,
+  runGitShow,
   runGitStatus,
 } from "../git/operations.ts";
 import { getErrorMessage } from "../shared/runtime.ts";
@@ -96,6 +98,17 @@ type ReadFileRangeResult = {
   truncated: boolean;
 };
 
+type FileInfoResult = {
+  path: string;
+  type: "file" | "directory" | "other";
+  isSymlink: boolean;
+  sizeBytes: number;
+  modifiedAt: string;
+  readableByReadFile: boolean;
+  lineCount: number | null;
+  isBinary: boolean | null;
+};
+
 function splitFileLines(content: string): string[] {
   if (content.length === 0) {
     return [];
@@ -108,6 +121,66 @@ function splitFileLines(content: string): string[] {
   }
 
   return lines;
+}
+
+async function executeFileInfo(
+  call: Extract<ToolCall, { type: "file_info" }>,
+  workspaceRoot: string,
+): Promise<ToolResult<FileInfoResult>> {
+  const resolvedPath = await resolveWorkspaceFile(workspaceRoot, call.path);
+
+  if (!resolvedPath.ok) {
+    return resolvedPath;
+  }
+
+  try {
+    const candidatePath = resolve(workspaceRoot, call.path);
+    const [linkMetadata, targetMetadata] = await Promise.all([
+      lstat(candidatePath),
+      stat(resolvedPath.path),
+    ]);
+
+    const type: FileInfoResult["type"] = targetMetadata.isFile()
+      ? "file"
+      : targetMetadata.isDirectory()
+        ? "directory"
+        : "other";
+    const sizeBytes = targetMetadata.size;
+    const readableByReadFile = type === "file" && sizeBytes <= MAX_FILE_BYTES;
+    let lineCount: number | null = null;
+    let isBinary: boolean | null = null;
+
+    if (readableByReadFile) {
+      const buffer = await readFile(resolvedPath.path);
+      isBinary = buffer.includes(0);
+
+      if (!isBinary) {
+        lineCount = splitFileLines(buffer.toString("utf8")).length;
+      }
+    }
+
+    return {
+      ok: true,
+      output: {
+        path: call.path,
+        type,
+        isSymlink: linkMetadata.isSymbolicLink(),
+        sizeBytes,
+        modifiedAt: targetMetadata.mtime.toISOString(),
+        readableByReadFile,
+        lineCount,
+        isBinary,
+      },
+    };
+  } catch (error: unknown) {
+    return {
+      ok: false,
+      error: {
+        code: "FILE_READ_FAILED",
+        message: getErrorMessage(error),
+      },
+    };
+  }
 }
 
 async function executeReadFile(
@@ -1175,6 +1248,9 @@ export async function executeTool(
     case "find_files":
       return executeFindFiles(validation.call, workspaceRoot);
 
+    case "file_info":
+      return executeFileInfo(validation.call, workspaceRoot);
+
     case "search_files":
       return executeSearchFiles(validation.call, workspaceRoot);
 
@@ -1186,6 +1262,12 @@ export async function executeTool(
 
     case "git_log":
       return runGitLog(workspaceRoot, validation.call, signal);
+
+    case "git_show":
+      return runGitShow(workspaceRoot, validation.call, signal);
+
+    case "git_blame":
+      return runGitBlame(workspaceRoot, validation.call, signal);
 
     case "run_tests":
       await emitToolActivity(options, {

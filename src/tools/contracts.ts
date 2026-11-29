@@ -9,6 +9,7 @@ const MAX_SEARCH_QUERY_CHARS = 500;
 const MAX_GLOB_PATTERN_CHARS = 200;
 export const MAX_FIND_DEPTH = 20;
 export const MAX_GIT_LOG_LIMIT = 50;
+const MAX_GIT_REF_CHARS = 256;
 
 export type FileTextEdit = {
   oldText: string;
@@ -63,6 +64,10 @@ export type ToolCall =
       maxDepth?: number;
     }
   | {
+      type: "file_info";
+      path: string;
+    }
+  | {
       type: "search_files";
       query: string;
       path?: string;
@@ -82,6 +87,17 @@ export type ToolCall =
       type: "git_log";
       limit?: number;
       path?: string;
+    }
+  | {
+      type: "git_show";
+      ref: string;
+      path?: string;
+    }
+  | {
+      type: "git_blame";
+      path: string;
+      startLine?: number;
+      endLine?: number;
     }
   | {
       type: "run_tests";
@@ -542,6 +558,28 @@ export function validateToolCall(input: unknown): ValidationResult {
       };
     }
 
+    case "file_info": {
+      if (typeof input.path !== "string") {
+        return invalidToolCall("file_info.path must be a string");
+      }
+
+      if (
+        input.path.trim().length === 0 ||
+        input.path.length > MAX_ARGUMENT_CHARS ||
+        input.path.includes("\0")
+      ) {
+        return invalidToolCall("file_info.path must be a valid non-empty path");
+      }
+
+      return {
+        ok: true,
+        call: {
+          type: "file_info",
+          path: input.path,
+        },
+      };
+    }
+
     case "search_files": {
       if (typeof input.query !== "string") {
         return invalidToolCall("search_files.query must be a string");
@@ -692,6 +730,107 @@ export function validateToolCall(input: unknown): ValidationResult {
           type: "git_log",
           ...(input.limit === undefined ? {} : { limit: input.limit }),
           ...(input.path === undefined ? {} : { path: input.path }),
+        },
+      };
+    }
+
+    case "git_show": {
+      if (typeof input.ref !== "string") {
+        return invalidToolCall("git_show.ref must be a string");
+      }
+
+      const trimmedRef = input.ref.trim();
+      if (
+        trimmedRef.length === 0 ||
+        trimmedRef.length > MAX_GIT_REF_CHARS ||
+        trimmedRef !== input.ref ||
+        trimmedRef.startsWith("-") ||
+        /[\s:\0]/.test(trimmedRef)
+      ) {
+        return invalidToolCall(
+          "git_show.ref must be a valid non-empty Git revision without whitespace, ':', or leading '-'",
+        );
+      }
+
+      if (input.path !== undefined && typeof input.path !== "string") {
+        return invalidToolCall("git_show.path must be a string when provided");
+      }
+
+      if (typeof input.path === "string" && input.path.trim().length === 0) {
+        return invalidToolCall("git_show.path must not be empty");
+      }
+
+      if (
+        typeof input.path === "string" &&
+        (input.path.length > MAX_ARGUMENT_CHARS || input.path.includes("\0"))
+      ) {
+        return invalidToolCall("git_show.path is invalid");
+      }
+
+      return {
+        ok: true,
+        call: {
+          type: "git_show",
+          ref: trimmedRef,
+          ...(input.path === undefined ? {} : { path: input.path }),
+        },
+      };
+    }
+
+    case "git_blame": {
+      if (typeof input.path !== "string") {
+        return invalidToolCall("git_blame.path must be a string");
+      }
+
+      if (
+        input.path.trim().length === 0 ||
+        input.path.length > MAX_ARGUMENT_CHARS ||
+        input.path.includes("\0")
+      ) {
+        return invalidToolCall("git_blame.path must be a valid non-empty path");
+      }
+
+      if (
+        input.startLine !== undefined &&
+        (typeof input.startLine !== "number" ||
+          !Number.isInteger(input.startLine) ||
+          input.startLine < 1)
+      ) {
+        return invalidToolCall(
+          "git_blame.startLine must be a positive integer when provided",
+        );
+      }
+
+      if (
+        input.endLine !== undefined &&
+        (typeof input.endLine !== "number" ||
+          !Number.isInteger(input.endLine) ||
+          input.endLine < 1)
+      ) {
+        return invalidToolCall(
+          "git_blame.endLine must be a positive integer when provided",
+        );
+      }
+
+      if (
+        input.startLine !== undefined &&
+        input.endLine !== undefined &&
+        input.endLine < input.startLine
+      ) {
+        return invalidToolCall(
+          "git_blame.endLine must be greater than or equal to startLine",
+        );
+      }
+
+      return {
+        ok: true,
+        call: {
+          type: "git_blame",
+          path: input.path,
+          ...(input.startLine === undefined
+            ? {}
+            : { startLine: input.startLine }),
+          ...(input.endLine === undefined ? {} : { endLine: input.endLine }),
         },
       };
     }
