@@ -411,6 +411,185 @@ describe("workspace file tools", () => {
       }),
     ).toMatchObject({ ok: false, error: { code: "INVALID_TOOL_CALL" } });
   });
+
+  test("creates nested directories idempotently and rejects unsafe targets", async () => {
+    const workspace = await createWorkspace();
+    const outside = await createWorkspace();
+    await writeFile(join(workspace, "plain.txt"), "hello\n", "utf8");
+
+    await expect(
+      executeTool({ type: "create_directory", path: "src/a/b" }, workspace),
+    ).resolves.toEqual({
+      ok: true,
+      output: { path: "src/a/b", created: true },
+    });
+
+    await expect(
+      executeTool({ type: "create_directory", path: "src/a/b" }, workspace),
+    ).resolves.toEqual({
+      ok: true,
+      output: { path: "src/a/b", created: false },
+    });
+
+    await expect(
+      executeTool({ type: "create_directory", path: "plain.txt" }, workspace),
+    ).resolves.toMatchObject({
+      ok: false,
+      error: { code: "FILE_NOT_REGULAR" },
+    });
+
+    await expect(
+      executeTool({ type: "create_directory", path: "plain.txt/sub" }, workspace),
+    ).resolves.toMatchObject({
+      ok: false,
+      error: { code: "FILE_NOT_REGULAR" },
+    });
+
+    await expect(
+      executeTool({ type: "create_directory", path: "../escape" }, workspace),
+    ).resolves.toMatchObject({
+      ok: false,
+      error: { code: "PATH_OUTSIDE_WORKSPACE" },
+    });
+
+    await expect(
+      executeTool({ type: "create_directory", path: ".git/hooks" }, workspace),
+    ).resolves.toMatchObject({
+      ok: false,
+      error: { code: "PATH_BLOCKED" },
+    });
+
+    if (process.platform !== "win32") {
+      await symlink(outside, join(workspace, "escape-dir"));
+      await expect(
+        executeTool(
+          { type: "create_directory", path: "escape-dir/nested" },
+          workspace,
+        ),
+      ).resolves.toMatchObject({
+        ok: false,
+        error: { code: "PATH_OUTSIDE_WORKSPACE" },
+      });
+    }
+  });
+
+  test("moves regular files safely with overwrite protection and boundary enforcement", async () => {
+    const workspace = await createWorkspace();
+    const outside = await createWorkspace();
+    await mkdir(join(workspace, "src"));
+    await writeFile(join(workspace, "old.ts"), "export const v = 1;\n", "utf8");
+    await writeFile(join(workspace, "src", "existing.ts"), "export const v = 2;\n", "utf8");
+    await writeFile(join(outside, "secret.ts"), "secret\n", "utf8");
+
+    await expect(
+      executeTool(
+        { type: "move_file", from: "old.ts", to: "missing-dir/new.ts" },
+        workspace,
+      ),
+    ).resolves.toMatchObject({
+      ok: false,
+      error: { code: "PATH_NOT_FOUND" },
+    });
+
+    await expect(
+      executeTool(
+        { type: "move_file", from: "old.ts", to: "src/existing.ts" },
+        workspace,
+      ),
+    ).resolves.toMatchObject({
+      ok: false,
+      error: { code: "PATH_ALREADY_EXISTS" },
+    });
+
+    await expect(
+      executeTool(
+        { type: "move_file", from: "old.ts", to: "src/moved.ts" },
+        workspace,
+      ),
+    ).resolves.toEqual({
+      ok: true,
+      output: { from: "old.ts", to: "src/moved.ts", overwritten: false },
+    });
+
+    await expect(
+      readFile(join(workspace, "src", "moved.ts"), "utf8"),
+    ).resolves.toBe("export const v = 1;\n");
+
+    await expect(
+      executeTool(
+        {
+          type: "move_file",
+          from: "src/moved.ts",
+          to: "src/existing.ts",
+          overwrite: true,
+        },
+        workspace,
+      ),
+    ).resolves.toEqual({
+      ok: true,
+      output: {
+        from: "src/moved.ts",
+        to: "src/existing.ts",
+        overwritten: true,
+      },
+    });
+
+    await expect(
+      readFile(join(workspace, "src", "existing.ts"), "utf8"),
+    ).resolves.toBe("export const v = 1;\n");
+
+    await expect(
+      executeTool(
+        { type: "move_file", from: "src", to: "src-renamed" },
+        workspace,
+      ),
+    ).resolves.toMatchObject({
+      ok: false,
+      error: { code: "FILE_NOT_REGULAR" },
+    });
+
+    await expect(
+      executeTool(
+        { type: "move_file", from: "src/existing.ts", to: "../escape.ts" },
+        workspace,
+      ),
+    ).resolves.toMatchObject({
+      ok: false,
+      error: { code: "PATH_OUTSIDE_WORKSPACE" },
+    });
+
+    await expect(
+      executeTool(
+        { type: "move_file", from: "src/existing.ts", to: ".env" },
+        workspace,
+      ),
+    ).resolves.toMatchObject({
+      ok: false,
+      error: { code: "PATH_BLOCKED" },
+    });
+
+    if (process.platform !== "win32") {
+      await symlink(join(outside, "secret.ts"), join(workspace, "linked.ts"));
+      await expect(
+        executeTool(
+          { type: "move_file", from: "linked.ts", to: "src/copied.ts" },
+          workspace,
+        ),
+      ).resolves.toMatchObject({
+        ok: false,
+        error: { code: "PATH_OUTSIDE_WORKSPACE" },
+      });
+    }
+
+    expect(
+      validateToolCall({
+        type: "move_file",
+        from: "a.ts",
+        to: "b.ts",
+        overwrite: "yes",
+      }),
+    ).toMatchObject({ ok: false, error: { code: "INVALID_TOOL_CALL" } });
+  });
 });
 
 describe("failure observations", () => {

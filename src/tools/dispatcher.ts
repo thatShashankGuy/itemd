@@ -1,11 +1,14 @@
 import {
   lstat,
+  mkdir,
   readFile,
   readdir,
+  rename,
+  stat,
   unlink,
   writeFile,
 } from "node:fs/promises";
-import { relative, resolve } from "node:path";
+import { dirname, relative, resolve } from "node:path";
 import {
   COMMAND_TIMEOUT_MS,
   executeCommand,
@@ -33,6 +36,7 @@ import {
   matchesWorkspaceGlob,
   MAX_FILE_BYTES,
   resolveWorkspaceDirectory,
+  resolveWorkspaceDirectoryForCreate,
   resolveWorkspaceFile,
   resolveWorkspaceFileForWrite,
 } from "../workspace/files.ts";
@@ -355,6 +359,166 @@ async function executeDeleteFile(
       ok: false,
       error: {
         code: "FILE_DELETE_FAILED",
+        message: getErrorMessage(error),
+      },
+    };
+  }
+}
+
+async function executeCreateDirectory(
+  call: Extract<ToolCall, { type: "create_directory" }>,
+  workspaceRoot: string,
+): Promise<ToolResult<{ path: string; created: boolean }>> {
+  const resolved = await resolveWorkspaceDirectoryForCreate(
+    workspaceRoot,
+    call.path,
+  );
+
+  if (!resolved.ok) {
+    return resolved;
+  }
+
+  if (resolved.existed) {
+    return {
+      ok: true,
+      output: { path: call.path, created: false },
+    };
+  }
+
+  try {
+    await mkdir(resolved.path, { recursive: true });
+
+    return {
+      ok: true,
+      output: { path: call.path, created: true },
+    };
+  } catch (error: unknown) {
+    return {
+      ok: false,
+      error: {
+        code: "DIRECTORY_CREATE_FAILED",
+        message: getErrorMessage(error),
+      },
+    };
+  }
+}
+
+async function executeMoveFile(
+  call: Extract<ToolCall, { type: "move_file" }>,
+  workspaceRoot: string,
+): Promise<ToolResult<{ from: string; to: string; overwritten: boolean }>> {
+  const resolvedFrom = await resolveWorkspaceFile(workspaceRoot, call.from);
+
+  if (!resolvedFrom.ok) {
+    return resolvedFrom;
+  }
+
+  const sourceCandidate = resolve(workspaceRoot, call.from);
+
+  try {
+    const sourceMeta = await lstat(sourceCandidate);
+
+    if (!sourceMeta.isFile()) {
+      return {
+        ok: false,
+        error: {
+          code: "FILE_NOT_REGULAR",
+          message: "Source path is not a regular file",
+        },
+      };
+    }
+  } catch (error: unknown) {
+    return {
+      ok: false,
+      error: {
+        code: "FILE_MOVE_FAILED",
+        message: getErrorMessage(error),
+      },
+    };
+  }
+
+  const resolvedTo = await resolveWorkspaceFileForWrite(workspaceRoot, call.to);
+
+  if (!resolvedTo.ok) {
+    return resolvedTo;
+  }
+
+  if (sourceCandidate === resolvedTo.path) {
+    return {
+      ok: true,
+      output: { from: call.from, to: call.to, overwritten: false },
+    };
+  }
+
+  try {
+    const parentStats = await stat(dirname(resolvedTo.path));
+
+    if (!parentStats.isDirectory()) {
+      return {
+        ok: false,
+        error: {
+          code: "FILE_NOT_REGULAR",
+          message: "Destination parent is not a directory",
+        },
+      };
+    }
+  } catch {
+    return {
+      ok: false,
+      error: {
+        code: "PATH_NOT_FOUND",
+        message:
+          "Destination parent directory does not exist; create it first with create_directory",
+      },
+    };
+  }
+
+  let destinationExisted = false;
+
+  try {
+    const destMeta = await lstat(resolvedTo.path);
+    destinationExisted = true;
+
+    if (!destMeta.isFile()) {
+      return {
+        ok: false,
+        error: {
+          code: "FILE_NOT_REGULAR",
+          message: "Destination path is not a regular file",
+        },
+      };
+    }
+
+    if (call.overwrite !== true) {
+      return {
+        ok: false,
+        error: {
+          code: "PATH_ALREADY_EXISTS",
+          message:
+            "Destination file already exists; pass overwrite: true to replace it",
+        },
+      };
+    }
+  } catch {
+    // Missing destination is the standard move case.
+  }
+
+  try {
+    await rename(sourceCandidate, resolvedTo.path);
+
+    return {
+      ok: true,
+      output: {
+        from: call.from,
+        to: call.to,
+        overwritten: destinationExisted,
+      },
+    };
+  } catch (error: unknown) {
+    return {
+      ok: false,
+      error: {
+        code: "FILE_MOVE_FAILED",
         message: getErrorMessage(error),
       },
     };
@@ -867,6 +1031,12 @@ export async function executeTool(
 
     case "delete_file":
       return executeDeleteFile(validation.call, workspaceRoot);
+
+    case "create_directory":
+      return executeCreateDirectory(validation.call, workspaceRoot);
+
+    case "move_file":
+      return executeMoveFile(validation.call, workspaceRoot);
 
     case "list_files":
       return executeListFiles(validation.call, workspaceRoot);
