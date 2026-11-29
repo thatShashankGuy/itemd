@@ -258,8 +258,8 @@ compile the TUI entrypoint into platform-specific standalone binaries:
 | Windows x64 | `itemd-windows-x64.exe` |
 
 To publish a release, update `package.json` to a new version, for example
-`0.1.10`, commit the change, and push it to `master`. The workflow
-creates the matching `v0.1.10` tag, generates GitHub release notes, and
+`0.1.11`, commit the change, and push it to `master`. The workflow
+creates the matching `v0.1.11` tag, generates GitHub release notes, and
 uploads all three binaries. If that tag already exists, no duplicate release
 is created. The binaries start the interactive OpenTUI interface; run
 `itemd --help` for the harmless smoke-test command.
@@ -310,12 +310,25 @@ The original task remains in history for the whole run. DeepSeek tool-call IDs a
 
 | Tool | Purpose |
 | --- | --- |
-| `read_file` | Read one UTF-8 workspace file |
+| `read_file` | Read one UTF-8 workspace file (full file or targeted `startLine`/`endLine` range) |
+| `batch_read` | Read up to 20 UTF-8 workspace files (full files or line ranges) in one turn with per-file error isolation and bounded total output |
 | `write_file` | Create a file or replace an existing regular file with complete UTF-8 content |
 | `edit_file` | Replace one exact, unique text occurrence in an existing file |
+| `multi_edit_file` | Atomically apply multiple exact, unique, non-overlapping replacements in one existing file (all-or-nothing) |
 | `delete_file` | Delete one existing regular workspace file |
+| `create_directory` | Create a workspace directory (and missing parents) safely inside workspace boundaries |
+| `move_file` | Move or rename one regular workspace file (refuses overwrite unless `overwrite: true`) |
 | `list_files` | List immediate files and directories in a workspace directory |
-| `search_files` | Search workspace text files for a literal string with paths and line numbers |
+| `find_files` | Recursively find workspace files matching an optional glob pattern (skipping `node_modules`) |
+| `file_info` | Inspect metadata for a workspace file or directory (type, size, line count, binary check, modified timestamp) |
+| `search_files` | Search workspace text files (literal or regex, optional `caseSensitive` and `glob`, skipping `node_modules`) |
+| `git_status` | Inspect the current Git branch plus staged, unstaged, and untracked files (read-only, no shell approval) |
+| `git_diff` | Inspect a bounded read-only Git diff for unstaged or staged changes, optionally scoped to a path |
+| `git_log` | Inspect recent Git commits (1–50), optionally filtered to a workspace path |
+| `git_show` | Inspect a bounded read-only Git commit or revision, optionally scoped to a workspace path |
+| `git_blame` | Inspect bounded per-line Git authorship for a workspace file (up to 200 lines per call, optional line range) |
+| `run_tests` | Run the project's configured test suite (`scripts.test` or `pytest`), optionally scoped to a workspace target, with bounded failure-tail output |
+| `run_typecheck` | Run the project's configured typecheck (`scripts.typecheck` or local `tsc --noEmit`) with bounded output |
 | `shell` | Run an executable and argument array accepted by the command policy |
 | `web_search` | Search the public web and return up to five normalized results |
 | `web_fetch` | Fetch bounded text from one public URL returned by search |
@@ -396,7 +409,10 @@ itemD/
 │   │   ├── runner.ts               # Loop, history, completion, step limit
 │   │   └── types.ts                # Agent result contracts
 │   ├── execution/
-│   │   └── command.ts              # Bounded child-process execution
+│   │   ├── command.ts              # Bounded child-process execution
+│   │   └── project-checks.ts       # Typed project test and typecheck runners
+│   ├── git/
+│   │   └── operations.ts           # Typed read-only Git inspection tools
 │   ├── model/
 │   │   └── adapters/
 │   │       └── deepseek.ts         # DeepSeek request/response boundary

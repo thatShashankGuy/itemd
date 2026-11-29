@@ -21,11 +21,18 @@ You are the reasoning component of a local coding harness.
 
 The harness, not you, executes tools. You may request multiple tools in one turn.
 Use workspace-relative paths only.
-Use list_files or search_files to locate relevant code, then read_file before
-editing unfamiliar code.
-Use write_file to create or replace a complete file, and edit_file for one exact
-replacement in an existing file. Use delete_file only when the task requires
-removing a regular workspace file.
+Use find_files, list_files, search_files, or file_info to locate and inspect
+metadata for relevant code, then read_file (with startLine/endLine for large
+files) or batch_read (for reading multiple files in one turn) before editing
+unfamiliar code.
+Use write_file to create or replace a complete file, edit_file for one exact
+replacement in an existing file, and multi_edit_file to apply multiple
+non-overlapping exact replacements in one file atomically. Use create_directory
+to create workspace folders, move_file to rename or relocate regular files, and
+delete_file only when the task requires removing a regular workspace file.
+Use git_status, git_diff, git_log, git_show, and git_blame for read-only Git
+inspection, and use run_tests or run_typecheck to verify the project instead of
+requesting shell commands when supported.
 Use shell only for permitted inspection or test commands. Shell commands may
 request pty: true when terminal output formatting or terminal detection is
 required. The harness may ask the user for approval before execution.
@@ -71,7 +78,8 @@ const DEEPSEEK_TOOLS = [
     type: "function",
     function: {
       name: "read_file",
-      description: "Read a UTF-8 text file inside the current workspace.",
+      description:
+        "Read a UTF-8 text file inside the current workspace. Pass optional 1-indexed startLine/endLine to read a targeted line range with totalLines metadata.",
       parameters: {
         type: "object",
         properties: {
@@ -79,8 +87,55 @@ const DEEPSEEK_TOOLS = [
             type: "string",
             description: "Workspace-relative file path.",
           },
+          startLine: {
+            type: "integer",
+            description: "Optional 1-indexed starting line number (inclusive).",
+          },
+          endLine: {
+            type: "integer",
+            description: "Optional 1-indexed ending line number (inclusive).",
+          },
         },
         required: ["path"],
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "batch_read",
+      description:
+        "Read up to 20 UTF-8 workspace files (full files or targeted line ranges) in one turn with per-file error isolation and a bounded combined output budget.",
+      parameters: {
+        type: "object",
+        properties: {
+          files: {
+            type: "array",
+            description:
+              "Non-empty list of up to 20 workspace file read requests.",
+            items: {
+              type: "object",
+              properties: {
+                path: {
+                  type: "string",
+                  description: "Workspace-relative file path.",
+                },
+                startLine: {
+                  type: "integer",
+                  description:
+                    "Optional 1-indexed starting line number (inclusive).",
+                },
+                endLine: {
+                  type: "integer",
+                  description:
+                    "Optional 1-indexed ending line number (inclusive).",
+                },
+              },
+              required: ["path"],
+            },
+          },
+        },
+        required: ["files"],
       },
     },
   },
@@ -135,6 +190,44 @@ const DEEPSEEK_TOOLS = [
   {
     type: "function",
     function: {
+      name: "multi_edit_file",
+      description:
+        "Atomically apply multiple exact, unique, non-overlapping replacements to one existing workspace file (all-or-nothing).",
+      parameters: {
+        type: "object",
+        properties: {
+          path: {
+            type: "string",
+            description: "Workspace-relative file path.",
+          },
+          edits: {
+            type: "array",
+            description:
+              "Non-empty list of exact replacements matched against the original file content.",
+            items: {
+              type: "object",
+              properties: {
+                oldText: {
+                  type: "string",
+                  description:
+                    "Exact text to replace. It must occur exactly once in the original file.",
+                },
+                newText: {
+                  type: "string",
+                  description: "Replacement text.",
+                },
+              },
+              required: ["oldText", "newText"],
+            },
+          },
+        },
+        required: ["path", "edits"],
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
       name: "delete_file",
       description:
         "Delete one existing regular workspace file. Directories and protected paths cannot be deleted.",
@@ -147,6 +240,50 @@ const DEEPSEEK_TOOLS = [
           },
         },
         required: ["path"],
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "create_directory",
+      description:
+        "Create a directory (and any missing parent directories) inside the current workspace.",
+      parameters: {
+        type: "object",
+        properties: {
+          path: {
+            type: "string",
+            description: "Workspace-relative directory path to create.",
+          },
+        },
+        required: ["path"],
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "move_file",
+      description:
+        "Move or rename one regular workspace file. Refuses to overwrite an existing destination unless overwrite is true.",
+      parameters: {
+        type: "object",
+        properties: {
+          from: {
+            type: "string",
+            description: "Workspace-relative path of the existing regular file.",
+          },
+          to: {
+            type: "string",
+            description: "Workspace-relative destination path inside an existing directory.",
+          },
+          overwrite: {
+            type: "boolean",
+            description: "Optional. Defaults to false; set true to replace an existing destination file.",
+          },
+        },
+        required: ["from", "to"],
       },
     },
   },
@@ -170,22 +307,214 @@ const DEEPSEEK_TOOLS = [
   {
     type: "function",
     function: {
+      name: "find_files",
+      description:
+        "Recursively find files inside the workspace using an optional glob pattern (*, **, ?), skipping node_modules and blocked paths.",
+      parameters: {
+        type: "object",
+        properties: {
+          pattern: {
+            type: "string",
+            description:
+              "Optional glob pattern such as *.ts or src/**/*.test.ts.",
+          },
+          path: {
+            type: "string",
+            description:
+              "Optional workspace-relative directory path; defaults to the workspace root.",
+          },
+          maxDepth: {
+            type: "integer",
+            description:
+              "Optional maximum subdirectory depth (0 to 20).",
+          },
+        },
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "file_info",
+      description:
+        "Inspect metadata for a workspace file or directory (type, size in bytes, line count for readable text files, binary detection, modified timestamp) before reading.",
+      parameters: {
+        type: "object",
+        properties: {
+          path: {
+            type: "string",
+            description: "Workspace-relative file or directory path.",
+          },
+        },
+        required: ["path"],
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
       name: "search_files",
       description:
-        "Search workspace text files for a literal string and return matching paths, line numbers, and lines.",
+        "Search workspace text files (skipping node_modules) for a literal string or regular expression, returning matching paths, line numbers, and lines.",
       parameters: {
         type: "object",
         properties: {
           query: {
             type: "string",
-            description: "Literal text to find.",
+            description: "Literal text or regex pattern to find.",
           },
           path: {
             type: "string",
             description: "Optional workspace-relative directory path to search.",
           },
+          caseSensitive: {
+            type: "boolean",
+            description: "Optional. Defaults to true; set false for case-insensitive matching.",
+          },
+          regex: {
+            type: "boolean",
+            description: "Optional. When true, treat query as a regular expression.",
+          },
+          glob: {
+            type: "string",
+            description: "Optional glob pattern (such as *.ts or src/**/*.ts) to filter searched files.",
+          },
         },
         required: ["query"],
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "git_status",
+      description:
+        "Inspect the current Git branch along with staged, unstaged, and untracked workspace files.",
+      parameters: {
+        type: "object",
+        properties: {},
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "git_diff",
+      description:
+        "Inspect a bounded read-only Git diff for unstaged or staged changes, optionally scoped to one workspace path.",
+      parameters: {
+        type: "object",
+        properties: {
+          staged: {
+            type: "boolean",
+            description: "Optional. When true, inspect staged changes (--staged).",
+          },
+          path: {
+            type: "string",
+            description: "Optional workspace-relative file or directory path to filter the diff.",
+          },
+        },
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "git_log",
+      description:
+        "Inspect recent Git commits (bounded to 1–50 entries), optionally filtered to one workspace path.",
+      parameters: {
+        type: "object",
+        properties: {
+          limit: {
+            type: "integer",
+            description: "Optional number of commits to return (1 to 50; defaults to 10).",
+          },
+          path: {
+            type: "string",
+            description: "Optional workspace-relative file or directory path to filter commit history.",
+          },
+        },
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "git_show",
+      description:
+        "Inspect a bounded read-only Git commit or revision (metadata and patch), optionally scoped to one workspace path.",
+      parameters: {
+        type: "object",
+        properties: {
+          ref: {
+            type: "string",
+            description:
+              "Git revision such as HEAD, HEAD~1, a commit hash, branch, or tag (no whitespace, ':', or leading '-').",
+          },
+          path: {
+            type: "string",
+            description:
+              "Optional workspace-relative file or directory path to filter the commit output.",
+          },
+        },
+        required: ["ref"],
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "git_blame",
+      description:
+        "Inspect bounded per-line Git authorship (commit hash, author, timestamp, summary, and text) for a workspace file, up to 200 lines per call.",
+      parameters: {
+        type: "object",
+        properties: {
+          path: {
+            type: "string",
+            description: "Workspace-relative path of an existing regular file.",
+          },
+          startLine: {
+            type: "integer",
+            description: "Optional 1-indexed starting line number (inclusive).",
+          },
+          endLine: {
+            type: "integer",
+            description: "Optional 1-indexed ending line number (inclusive).",
+          },
+        },
+        required: ["path"],
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "run_tests",
+      description:
+        "Run the project's configured test command (package.json scripts.test or pytest) with bounded failure-tail output and no shell approval prompt.",
+      parameters: {
+        type: "object",
+        properties: {
+          target: {
+            type: "string",
+            description:
+              "Optional workspace-relative test file or directory path to scope the test run.",
+          },
+        },
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "run_typecheck",
+      description:
+        "Run the project's configured typecheck command (package.json scripts.typecheck or local tsc --noEmit) with bounded output and no shell approval prompt.",
+      parameters: {
+        type: "object",
+        properties: {},
       },
     },
   },
