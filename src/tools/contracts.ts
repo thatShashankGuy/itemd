@@ -4,10 +4,16 @@ import { validateWebFetchUrl } from "../permissions/web-policy.ts";
 const MAX_TOOL_ARGUMENTS = 100;
 const MAX_ARGUMENT_CHARS = 4_096;
 const MAX_EDIT_TEXT_CHARS = 200_000;
+export const MAX_MULTI_EDITS = 50;
 const MAX_SEARCH_QUERY_CHARS = 500;
 const MAX_GLOB_PATTERN_CHARS = 200;
 export const MAX_FIND_DEPTH = 20;
 export const MAX_GIT_LOG_LIMIT = 50;
+
+export type FileTextEdit = {
+  oldText: string;
+  newText: string;
+};
 
 export type ToolCall =
   | {
@@ -26,6 +32,11 @@ export type ToolCall =
       path: string;
       oldText: string;
       newText: string;
+    }
+  | {
+      type: "multi_edit_file";
+      path: string;
+      edits: FileTextEdit[];
     }
   | {
       type: "delete_file";
@@ -99,6 +110,7 @@ export type ToolError = {
     | "INVALID_TOOL_CALL"
     | "EDIT_TEXT_NOT_FOUND"
     | "EDIT_TEXT_NOT_UNIQUE"
+    | "EDIT_OVERLAP"
     | "FILE_READ_FAILED"
     | "FILE_WRITE_FAILED"
     | "FILE_EDIT_FAILED"
@@ -293,6 +305,91 @@ export function validateToolCall(input: unknown): ValidationResult {
           path: input.path,
           oldText: input.oldText,
           newText: input.newText,
+        },
+      };
+    }
+
+    case "multi_edit_file": {
+      if (typeof input.path !== "string") {
+        return invalidToolCall("multi_edit_file.path must be a string");
+      }
+
+      if (
+        input.path.trim().length === 0 ||
+        input.path.length > MAX_ARGUMENT_CHARS ||
+        input.path.includes("\0")
+      ) {
+        return invalidToolCall(
+          "multi_edit_file.path must be a valid non-empty path",
+        );
+      }
+
+      if (!Array.isArray(input.edits)) {
+        return invalidToolCall("multi_edit_file.edits must be an array");
+      }
+
+      if (input.edits.length === 0) {
+        return invalidToolCall("multi_edit_file.edits must not be empty");
+      }
+
+      if (input.edits.length > MAX_MULTI_EDITS) {
+        return invalidToolCall(
+          `multi_edit_file.edits cannot exceed ${MAX_MULTI_EDITS} entries`,
+        );
+      }
+
+      const edits: FileTextEdit[] = [];
+      let totalOldChars = 0;
+      let totalNewChars = 0;
+
+      for (let index = 0; index < input.edits.length; index += 1) {
+        const entry: unknown = input.edits[index];
+
+        if (
+          !isRecord(entry) ||
+          typeof entry.oldText !== "string" ||
+          typeof entry.newText !== "string"
+        ) {
+          return invalidToolCall(
+            `multi_edit_file.edits[${index}] requires string oldText and newText`,
+          );
+        }
+
+        if (entry.oldText.length === 0) {
+          return invalidToolCall(
+            `multi_edit_file.edits[${index}].oldText must not be empty`,
+          );
+        }
+
+        if (
+          entry.oldText.length > MAX_EDIT_TEXT_CHARS ||
+          entry.newText.length > MAX_EDIT_TEXT_CHARS
+        ) {
+          return invalidToolCall("Edit text exceeds the allowed size");
+        }
+
+        totalOldChars += entry.oldText.length;
+        totalNewChars += entry.newText.length;
+
+        if (
+          totalOldChars > MAX_EDIT_TEXT_CHARS ||
+          totalNewChars > MAX_EDIT_TEXT_CHARS
+        ) {
+          return invalidToolCall("Combined edit text exceeds the allowed size");
+        }
+
+        edits.push({
+          oldText: entry.oldText,
+          newText: entry.newText,
+        });
+      }
+
+      return {
+        ok: true,
+        call: {
+          type: "multi_edit_file",
+          path: input.path,
+          edits,
         },
       };
     }

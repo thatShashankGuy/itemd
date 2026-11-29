@@ -313,6 +313,7 @@ The original task remains in history for the whole run. DeepSeek tool-call IDs a
 | `read_file` | Read one UTF-8 workspace file (full file or targeted `startLine`/`endLine` range) |
 | `write_file` | Create a file or replace an existing regular file with complete UTF-8 content |
 | `edit_file` | Replace one exact, unique text occurrence in an existing file |
+| `multi_edit_file` | Atomically apply multiple exact, unique, non-overlapping replacements in one existing file (all-or-nothing) |
 | `delete_file` | Delete one existing regular workspace file |
 | `create_directory` | Create a workspace directory (and missing parents) safely inside workspace boundaries |
 | `move_file` | Move or rename one regular workspace file (refuses overwrite unless `overwrite: true`) |

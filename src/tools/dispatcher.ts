@@ -316,6 +316,130 @@ async function executeEditFile(
   }
 }
 
+async function executeMultiEditFile(
+  call: Extract<ToolCall, { type: "multi_edit_file" }>,
+  workspaceRoot: string,
+): Promise<ToolResult<{ path: string; appliedEdits: number }>> {
+  const resolvedPath = await resolveWorkspaceFile(workspaceRoot, call.path);
+
+  if (!resolvedPath.ok) {
+    return resolvedPath;
+  }
+
+  const fileCheck = await checkRegularFile(resolvedPath.path);
+
+  if (!fileCheck.ok) {
+    return fileCheck;
+  }
+
+  try {
+    const content = await readFile(resolvedPath.path, "utf8");
+    const matchedEdits: Array<{
+      index: number;
+      start: number;
+      end: number;
+      newText: string;
+    }> = [];
+
+    for (let index = 0; index < call.edits.length; index += 1) {
+      const edit = call.edits[index]!;
+      const firstMatch = content.indexOf(edit.oldText);
+
+      if (firstMatch === -1) {
+        return {
+          ok: false,
+          error: {
+            code: "EDIT_TEXT_NOT_FOUND",
+            message: `edits[${index}].oldText was not found in the file`,
+            details: { editIndex: index },
+          },
+        };
+      }
+
+      const secondMatch = content.indexOf(
+        edit.oldText,
+        firstMatch + edit.oldText.length,
+      );
+
+      if (secondMatch !== -1) {
+        return {
+          ok: false,
+          error: {
+            code: "EDIT_TEXT_NOT_UNIQUE",
+            message: `edits[${index}].oldText occurs more than once; provide more surrounding context`,
+            details: { editIndex: index },
+          },
+        };
+      }
+
+      matchedEdits.push({
+        index,
+        start: firstMatch,
+        end: firstMatch + edit.oldText.length,
+        newText: edit.newText,
+      });
+    }
+
+    const sortedByStart = [...matchedEdits].sort((a, b) => a.start - b.start);
+
+    for (let index = 1; index < sortedByStart.length; index += 1) {
+      const previous = sortedByStart[index - 1]!;
+      const current = sortedByStart[index]!;
+
+      if (previous.end > current.start) {
+        return {
+          ok: false,
+          error: {
+            code: "EDIT_OVERLAP",
+            message: `edits[${previous.index}] and edits[${current.index}] overlap in the file`,
+            details: {
+              editIndices: [previous.index, current.index],
+            },
+          },
+        };
+      }
+    }
+
+    let updatedContent = content;
+
+    for (let index = sortedByStart.length - 1; index >= 0; index -= 1) {
+      const edit = sortedByStart[index]!;
+      updatedContent =
+        updatedContent.slice(0, edit.start) +
+        edit.newText +
+        updatedContent.slice(edit.end);
+    }
+
+    if (Buffer.byteLength(updatedContent, "utf8") > MAX_FILE_BYTES) {
+      return {
+        ok: false,
+        error: {
+          code: "FILE_TOO_LARGE",
+          message: `Edited file would exceed ${MAX_FILE_BYTES} bytes`,
+        },
+      };
+    }
+
+    await writeFile(resolvedPath.path, updatedContent, "utf8");
+
+    return {
+      ok: true,
+      output: {
+        path: call.path,
+        appliedEdits: call.edits.length,
+      },
+    };
+  } catch (error: unknown) {
+    return {
+      ok: false,
+      error: {
+        code: "FILE_EDIT_FAILED",
+        message: getErrorMessage(error),
+      },
+    };
+  }
+}
+
 async function executeDeleteFile(
   call: Extract<ToolCall, { type: "delete_file" }>,
   workspaceRoot: string,
@@ -1032,6 +1156,9 @@ export async function executeTool(
 
     case "edit_file":
       return executeEditFile(validation.call, workspaceRoot);
+
+    case "multi_edit_file":
+      return executeMultiEditFile(validation.call, workspaceRoot);
 
     case "delete_file":
       return executeDeleteFile(validation.call, workspaceRoot);
