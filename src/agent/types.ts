@@ -13,6 +13,11 @@ export type AgentError =
   | {
       code: "INTERACTION_POLICY_VIOLATION";
       message: string;
+    }
+  | {
+      code: "SKILL_LOAD_FAILED";
+      message: string;
+      details?: unknown;
     };
 
 export type AgentRunResult =

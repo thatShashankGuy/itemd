@@ -105,6 +105,18 @@ function defaultConfigDirectory(
   return join(baseDirectory, CONFIG_DIRECTORY_NAME);
 }
 
+export function getConfigurationDirectory(
+  options: ConfigurationOptions = {},
+): string {
+  const env = options.env ?? process.env;
+  const configuredPath =
+    options.configPath ?? env.ITEMD_CONFIG_PATH;
+
+  return configuredPath === undefined
+    ? resolve(defaultConfigDirectory(env))
+    : dirname(resolve(configuredPath));
+}
+
 export function getConfigurationPath(
   options: ConfigurationOptions = {},
 ): string {
