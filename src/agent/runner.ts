@@ -11,6 +11,11 @@ import type {
 } from "../context/contracts.ts";
 import { createContextManager } from "../context/manager.ts";
 import { redactText, redactValue } from "../context/redaction.ts";
+import type { SkillSource } from "../skills/contracts.ts";
+import {
+  createSkillService,
+  type SkillService,
+} from "../skills/service.ts";
 import type { ModelAdapter } from "../model/adapter.ts";
 import type {
   ModelCallResult,
@@ -53,6 +58,8 @@ export type AgentRunOptions = {
   initialMessages?: readonly ModelMessage[];
   maxSteps?: number;
   debug?: boolean;
+  skills?: readonly string[];
+  skillService?: SkillService;
   context?: AgentContextOptions;
   onMessage?: (message: ModelMessage) => void | Promise<void>;
   onRuntimeEvent?: AgentRuntimeEventHandler;
@@ -264,10 +271,75 @@ export async function runAgent(
   const debug = typeof options === "number" ? false : options.debug === true;
   const contextOptions =
     typeof options === "number" ? undefined : options.context;
+  const requestedSkillNames =
+    typeof options === "number" ? [] : options.skills ?? [];
+  const providedSkillService =
+    typeof options === "number" ? undefined : options.skillService;
   const secrets = contextOptions?.secrets ?? [];
   const interactionMode = selectInteractionMode(task);
   const estimateTokens =
     contextOptions?.estimateTokens ?? adapter.estimateTokens;
+  const trace = await createTraceWriter(workspaceRoot);
+
+  const mergedSkills: ContextSkillEntry[] = [];
+  const seenSkillNames = new Set<string>();
+
+  if (requestedSkillNames.length > 0) {
+    const skillService =
+      providedSkillService ?? createSkillService({ workspaceRoot });
+    const loadedSkills = await skillService.load(requestedSkillNames);
+
+    if (!loadedSkills.ok) {
+      const safeTask = redactText(task, secrets).text;
+      await writeTraceEvent(trace, {
+        type: "run_start",
+        timestamp: new Date().toISOString(),
+        task: safeTask,
+        ...adapter.metadata,
+        mode: interactionMode,
+        ...(debug ? { debug: true } : {}),
+        maxSteps,
+      });
+      await emitRuntimeEvent(onRuntimeEvent, {
+        runId: trace.id,
+        timestamp: new Date().toISOString(),
+        type: "run_started",
+        task: safeTask,
+        metadata: adapter.metadata,
+        maxSteps,
+      });
+
+      return finishAgentRun(
+        trace,
+        {
+          ok: false,
+          status: "failed",
+          steps: 0,
+          error: {
+            code: "SKILL_LOAD_FAILED",
+            message: redactText(loadedSkills.error.message, secrets).text,
+            details: redactValue(loadedSkills.diagnostics, secrets).value,
+          },
+          traceId: trace.id,
+          tracePath: trace.relativePath,
+        },
+        onRuntimeEvent,
+      );
+    }
+
+    for (const entry of skillService.toContextEntries(loadedSkills.skills)) {
+      seenSkillNames.add(entry.name);
+      mergedSkills.push(entry);
+    }
+  }
+
+  for (const entry of contextOptions?.skills ?? []) {
+    if (!seenSkillNames.has(entry.name)) {
+      seenSkillNames.add(entry.name);
+      mergedSkills.push(entry);
+    }
+  }
+
   const context = createContextManager({
     task,
     interactionMode,
@@ -277,9 +349,7 @@ export async function runAgent(
     ...(contextOptions?.budget === undefined
       ? {}
       : { budget: contextOptions.budget }),
-    ...(contextOptions?.skills === undefined
-      ? {}
-      : { skills: contextOptions.skills }),
+    ...(mergedSkills.length === 0 ? {} : { skills: mergedSkills }),
     ...(contextOptions?.additionalInstructions === undefined
       ? {}
       : { additionalInstructions: contextOptions.additionalInstructions }),
@@ -289,8 +359,13 @@ export async function runAgent(
       : { compactor: contextOptions.compactor }),
     ...(secrets.length === 0 ? {} : { secrets }),
   });
-  const safeTask = context.inspect().task;
-  const trace = await createTraceWriter(workspaceRoot);
+  const snapshot = context.inspect();
+  const safeTask = snapshot.task;
+  const traceSkills: Array<{ name: string; source: SkillSource }> =
+    snapshot.skills.map((skill) => ({
+      name: skill.name,
+      source: skill.source ?? "workspace",
+    }));
 
   await writeTraceEvent(trace, {
     type: "run_start",
@@ -298,6 +373,7 @@ export async function runAgent(
     task: safeTask,
     ...adapter.metadata,
     mode: interactionMode,
+    ...(traceSkills.length === 0 ? {} : { skills: traceSkills }),
     ...(debug ? { debug: true } : {}),
     maxSteps,
   });

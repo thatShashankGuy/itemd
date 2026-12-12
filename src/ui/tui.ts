@@ -14,6 +14,10 @@ import {
   type ItemDConfiguration,
 } from "../config/configuration.ts";
 import { redactText } from "../context/redaction.ts";
+import {
+  createSkillService,
+  formatSkillDiscoveryList,
+} from "../skills/service.ts";
 import type { ModelAdapter } from "../model/adapter.ts";
 import { PROVIDER_CATALOG } from "../model/catalog.ts";
 import { createModelAdapter } from "../model/factory.ts";
@@ -423,6 +427,14 @@ export async function runTui(
     ...(configOptions.env === undefined ? {} : { env: configOptions.env }),
   });
   const sessionService = new SessionService(sessionStore);
+  const skillService = createSkillService({
+    workspaceRoot,
+    ...(options.config?.configPath === undefined
+      ? {}
+      : { configPath: options.config.configPath }),
+    ...(options.config?.env === undefined ? {} : { env: options.config.env }),
+  });
+  let selectedSkillNames: string[] = [];
   let sessionContext: SessionContext;
 
   if (options.resumeSessionId !== undefined) {
@@ -640,6 +652,55 @@ export async function runTui(
         continue;
       }
 
+      if (command === "/skills") {
+        const discovery = await skillService.list();
+        writeLine(io, formatSkillDiscoveryList(discovery, selectedSkillNames));
+        writeLine(io);
+        continue;
+      }
+
+      if (command === "/skill") {
+        const requested = words[1]?.trim();
+        if (requested === undefined) {
+          writeLine(
+            io,
+            selectedSkillNames.length === 0
+              ? "No active skills selected. Use /skills to list or /skill <name> to toggle."
+              : `Active skills: ${selectedSkillNames.join(", ")}`,
+          );
+          writeLine(io);
+          continue;
+        }
+        if (requested === "clear" || requested === "off") {
+          selectedSkillNames = [];
+          writeLine(io, "Cleared active session skills.");
+          writeLine(io);
+          continue;
+        }
+        if (selectedSkillNames.includes(requested)) {
+          selectedSkillNames = selectedSkillNames.filter(
+            (name) => name !== requested,
+          );
+          writeLine(io, `Deactivated skill: ${requested}`);
+          writeLine(io);
+          continue;
+        }
+        const loaded = await skillService.load([requested]);
+        if (!loaded.ok) {
+          writeLine(io, `[skill error] ${loaded.error.message}`);
+          writeLine(io);
+          continue;
+        }
+        selectedSkillNames = [...selectedSkillNames, requested];
+        const loadedSkill = loaded.skills[0];
+        writeLine(
+          io,
+          `Activated skill: ${requested}${loadedSkill === undefined ? "" : ` (${loadedSkill.source})`}`,
+        );
+        writeLine(io);
+        continue;
+      }
+
       if (line.startsWith("!")) {
         const shellInput = line.slice(1).trim();
         const shellResult = await executePrefixedShellCommand(
@@ -693,6 +754,9 @@ export async function runTui(
           workspaceRoot,
           {
             ...(options.debug === true ? { debug: true } : {}),
+            ...(selectedSkillNames.length === 0
+              ? {}
+              : { skills: selectedSkillNames, skillService }),
             context: { secrets },
             tools: {
               shellMode: options.shellMode ?? "ask",

@@ -61,6 +61,16 @@ export const TUI_COMMANDS = [
     description: "Browse the ten most recent sessions",
   },
   {
+    name: "/skills",
+    usage: "/skills",
+    description: "List available global and workspace skills",
+  },
+  {
+    name: "/skill",
+    usage: "/skill [name|clear]",
+    description: "Select, inspect, or clear active session skills",
+  },
+  {
     name: "/resume",
     usage: "/resume [session-id]",
     description: "Resume a recent session or open the session picker",

@@ -496,3 +496,57 @@ export function createSkillService(
     toContextEntries: toContextSkillEntries,
   };
 }
+
+/** Formats discovered skills and validation diagnostics for CLI and UI output. */
+export function formatSkillDiscoveryList(
+  discovery: SkillDiscoveryResult,
+  selectedNames: readonly string[] = [],
+): string {
+  const selected = new Set(selectedNames);
+
+  if (discovery.skills.length === 0 && discovery.diagnostics.length === 0) {
+    return "No skills found in .itemd/skills or the global itemD skills directory.";
+  }
+
+  const lines: string[] = [];
+
+  if (discovery.skills.length > 0) {
+    lines.push("Available skills (workspace overrides global):");
+    for (const skill of discovery.skills) {
+      if (skill.status === "valid") {
+        const flags: string[] = [skill.source];
+        if (skill.overrides !== undefined && skill.overrides.length > 0) {
+          flags.push(`overrides ${skill.overrides.join(", ")}`);
+        }
+        if (skill.shadowedBy !== undefined) {
+          flags.push(`shadowed by ${skill.shadowedBy}`);
+        } else if (selected.has(skill.name)) {
+          flags.push("selected");
+        } else {
+          flags.push("valid");
+        }
+        lines.push(
+          `  ${skill.name}  [${flags.join(" · ")}]  ${skill.package.description}`,
+        );
+      } else {
+        const label = skill.name ?? skill.folderName;
+        const summary = skill.diagnostics
+          .map((item) => `${item.code}: ${item.message}`)
+          .join("; ");
+        lines.push(`  ${label}  [${skill.source} · invalid]  ${summary}`);
+      }
+    }
+  }
+
+  const rootDiagnostics = discovery.diagnostics.filter(
+    (item) => item.skillName === undefined,
+  );
+  if (rootDiagnostics.length > 0 && discovery.skills.length === 0) {
+    lines.push("Skill diagnostics:");
+    for (const item of rootDiagnostics) {
+      lines.push(`  [${item.source ?? "skills"}] ${item.code}: ${item.message}`);
+    }
+  }
+
+  return lines.join("\n");
+}

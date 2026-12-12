@@ -10,6 +10,7 @@ import {
 import { join } from "node:path";
 import type { AgentRunResult } from "../agent/types.ts";
 import type { ContextDiagnostics } from "../context/contracts.ts";
+import type { SkillSource } from "../skills/contracts.ts";
 import type {
   ModelCallResult,
   InteractionMode,
@@ -37,6 +38,7 @@ type TraceEvent =
       model: string;
       effort: ReasoningEffort;
       mode: InteractionMode;
+      skills?: Array<{ name: string; source: SkillSource }>;
       debug?: boolean;
       maxSteps: number;
     }
@@ -247,12 +249,27 @@ export function formatReplayEvent(
   }
 
   if (event.type === "run_start") {
-    return [
+    const lines = [
       `task: ${typeof event.task === "string" ? event.task : "unknown"}`,
       `mode: ${typeof event.mode === "string" ? event.mode : "unknown"}`,
       `model: ${String(event.provider ?? "unknown")} / ${String(event.model ?? "unknown")} (${String(event.effort ?? "unknown")})`,
       `step limit: ${String(event.maxSteps ?? "unknown")}`,
-    ].join("\n");
+    ];
+
+    if (Array.isArray(event.skills) && event.skills.length > 0) {
+      const skillList = event.skills
+        .filter(isRecord)
+        .map(
+          (skill) =>
+            `${String(skill.name ?? "unknown")} (${String(skill.source ?? "unknown")})`,
+        )
+        .join(", ");
+      if (skillList.length > 0) {
+        lines.push(`skills: ${skillList}`);
+      }
+    }
+
+    return lines.join("\n");
   }
 
   if (event.type === "model_call") {
