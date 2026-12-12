@@ -258,8 +258,8 @@ compile the TUI entrypoint into platform-specific standalone binaries:
 | Windows x64 | `itemd-windows-x64.exe` |
 
 To publish a release, update `package.json` to a new version, for example
-`0.1.11`, commit the change, and push it to `master`. The workflow
-creates the matching `v0.1.11` tag, generates GitHub release notes, and
+`0.1.12`, commit the change, and push it to `master`. The workflow
+creates the matching `v0.1.12` tag, generates GitHub release notes, and
 uploads all three binaries. If that tag already exists, no duplicate release
 is created. The binaries start the interactive OpenTUI interface; run
 `itemd --help` for the harmless smoke-test command.
@@ -381,6 +381,10 @@ Web access:
 
 Before every model call, itemD builds a bounded, redacted model view from canonical history, system instructions, optional skills, tool observations, and runtime events. See [docs/context-management.md](docs/context-management.md) for budgeting defaults, deterministic ordering and truncation rules, secret redaction, trace diagnostics, and the `ContextCompactor` extension point.
 
+## Skills
+
+itemD discovers, validates, and loads reusable `SKILL.md` instruction packages from `.itemd/skills/` (workspace) and `<user-config-dir>/skills/` (global), with deterministic workspace-over-global precedence and strict symlink/path confinement. Use `itemd --skills`, `/skills`, or `/skill <name>` to inspect and activate skills. See [docs/skills.md](docs/skills.md) for layout, authoring format, precedence rules, and security boundaries.
+
 ## Tracing and replay
 
 Traces are append-only JSON Lines files under:
@@ -430,6 +434,11 @@ itemD/
 │   │   └── shell-policy.ts         # Deterministic command allowlist
 │   ├── shared/
 │   │   └── runtime.ts              # Generic guards and error helpers
+│   ├── skills/
+│   │   ├── contracts.ts            # Skill package, discovery, and diagnostic contracts
+│   │   ├── parser.ts               # Strict SKILL.md frontmatter parser and validator
+│   │   ├── paths.ts                # Bounded path/symlink checks and resource inventory
+│   │   └── service.ts              # Provider-neutral discovery, precedence, and loader
 │   ├── telemetry/
 │   │   └── trace.ts                # JSONL tracing and read-only replay
 │   ├── tools/
@@ -449,7 +458,8 @@ itemD/
 ├── package-lock.json               # Reproducible tool versions
 ├── tsconfig.json                   # Strict TypeScript configuration
 ├── docs/
-│   └── context-management.md       # Budgeting, ordering, truncation, and compaction guide
+│   ├── context-management.md       # Budgeting, ordering, truncation, and compaction guide
+│   └── skills.md                   # Workspace/global skills layout, format, and security guide
 ├── README.md                       # Project documentation
 ├── feature-tracker.md              # Unfinished work and future pipeline
 ├── .env                            # Ignored DeepSeek configuration

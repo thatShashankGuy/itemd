@@ -17,6 +17,10 @@ import {
   type ItemDConfiguration,
 } from "../config/configuration.ts";
 import { redactText } from "../context/redaction.ts";
+import {
+  createSkillService,
+  formatSkillDiscoveryList,
+} from "../skills/service.ts";
 import { runBrowserSetup, openBrowserUrl } from "../config/browser-setup.ts";
 import type { ModelAdapter } from "../model/adapter.ts";
 import type { ModelMessage } from "../model/types.ts";
@@ -670,6 +674,14 @@ export async function runWeb(options: WebOptions): Promise<void> {
     ...(options.config?.env === undefined ? {} : { env: options.config.env }),
   });
   const sessionService = new SessionService(sessionStore);
+  const skillService = createSkillService({
+    workspaceRoot: options.workspaceRoot,
+    ...(options.config?.configPath === undefined
+      ? {}
+      : { configPath: options.config.configPath }),
+    ...(options.config?.env === undefined ? {} : { env: options.config.env }),
+  });
+  let selectedSkillNames: string[] = [];
   let sessionContext: SessionContext = sessionService.createSession(options.workspaceRoot);
   const logo = await loadLogo();
   const token = randomBytes(24).toString("hex");
@@ -785,6 +797,39 @@ export async function runWeb(options: WebOptions): Promise<void> {
       const sessions = sessionService.listSessions(10).filter((session) => session.workspaceRoot === options.workspaceRoot);
       return { sessions, message: sessions.length === 0 ? "No saved sessions." : "Select a session:" };
     }
+    if (command === "/skills") {
+      const discovery = await skillService.list();
+      return { message: formatSkillDiscoveryList(discovery, selectedSkillNames) };
+    }
+    if (command === "/skill") {
+      const requested = words[1]?.trim();
+      if (requested === undefined) {
+        return {
+          message:
+            selectedSkillNames.length === 0
+              ? "No active skills selected. Use /skills to list or /skill <name> to toggle."
+              : `Active skills: ${selectedSkillNames.join(", ")}`,
+        };
+      }
+      if (requested === "clear" || requested === "off") {
+        selectedSkillNames = [];
+        return { message: "Cleared active session skills.", tone: "success" };
+      }
+      if (selectedSkillNames.includes(requested)) {
+        selectedSkillNames = selectedSkillNames.filter((name) => name !== requested);
+        return { message: `Deactivated skill: ${requested}`, tone: "success" };
+      }
+      const loaded = await skillService.load([requested]);
+      if (!loaded.ok) {
+        return { message: loaded.error.message, tone: "error" };
+      }
+      selectedSkillNames = [...selectedSkillNames, requested];
+      const loadedSkill = loaded.skills[0];
+      return {
+        message: `Activated skill: ${requested}${loadedSkill === undefined ? "" : ` (${loadedSkill.source})`}`,
+        tone: "success",
+      };
+    }
     if (command === "/resume") {
       if (words.length !== 2 || words[1] === undefined) return { message: "Usage: /resume <session-id>", tone: "warning" };
       const resumed = sessionService.resumeSession(words[1], options.workspaceRoot);
@@ -811,6 +856,9 @@ export async function runWeb(options: WebOptions): Promise<void> {
     void runAgent(task, active.adapter, options.workspaceRoot, {
       signal: controller.signal,
       ...(options.debug === true ? { debug: true } : {}),
+      ...(selectedSkillNames.length === 0
+        ? {}
+        : { skills: selectedSkillNames, skillService }),
       context: { secrets },
       tools: active.webSearchProvider === undefined ? {} : { webSearchProvider: active.webSearchProvider },
       initialMessages: sessionContext.messages,

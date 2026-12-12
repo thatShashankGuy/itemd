@@ -29,6 +29,10 @@ import {
   type ItemDConfiguration,
 } from "../config/configuration.ts";
 import { redactText } from "../context/redaction.ts";
+import {
+  createSkillService,
+  formatSkillDiscoveryList,
+} from "../skills/service.ts";
 import { runBrowserSetup } from "../config/browser-setup.ts";
 import type { ModelAdapter } from "../model/adapter.ts";
 import type { ModelMessage } from "../model/types.ts";
@@ -362,6 +366,14 @@ export async function runOpenTui(options: OpenTuiOptions): Promise<void> {
     ...(options.config.env === undefined ? {} : { env: options.config.env }),
   });
   const sessionService = new SessionService(sessionStore);
+  const skillService = createSkillService({
+    workspaceRoot: options.workspaceRoot,
+    ...(options.config.configPath === undefined
+      ? {}
+      : { configPath: options.config.configPath }),
+    ...(options.config.env === undefined ? {} : { env: options.config.env }),
+  });
+  let selectedSkillNames: string[] = [];
   let sessionContext: SessionContext;
 
   if (options.resumeSessionId !== undefined) {
@@ -1921,6 +1933,53 @@ export async function runOpenTui(options: OpenTuiOptions): Promise<void> {
 
         resumeSessionById(words[1]);
         return;
+      case "/skills": {
+        const discovery = await skillService.list();
+        appendLog(
+          "skills  ",
+          formatSkillDiscoveryList(discovery, selectedSkillNames),
+          COLORS.text,
+        );
+        return;
+      }
+      case "/skill": {
+        const requested = words[1]?.trim();
+        if (requested === undefined) {
+          appendLog(
+            "skills  ",
+            selectedSkillNames.length === 0
+              ? "No active skills selected. Use /skills to list or /skill <name> to toggle."
+              : `Active skills: ${selectedSkillNames.join(", ")}`,
+            COLORS.muted,
+          );
+          return;
+        }
+        if (requested === "clear" || requested === "off") {
+          selectedSkillNames = [];
+          appendLog("skills  ", "Cleared active session skills.", COLORS.success);
+          return;
+        }
+        if (selectedSkillNames.includes(requested)) {
+          selectedSkillNames = selectedSkillNames.filter(
+            (name) => name !== requested,
+          );
+          appendLog("skills  ", `Deactivated skill: ${requested}`, COLORS.success);
+          return;
+        }
+        const loaded = await skillService.load([requested]);
+        if (!loaded.ok) {
+          appendLog("skill error  ", loaded.error.message, COLORS.error);
+          return;
+        }
+        selectedSkillNames = [...selectedSkillNames, requested];
+        const loadedSkill = loaded.skills[0];
+        appendLog(
+          "skills  ",
+          `Activated skill: ${requested}${loadedSkill === undefined ? "" : ` (${loadedSkill.source})`}`,
+          COLORS.success,
+        );
+        return;
+      }
       case "/clear":
         clearTranscript();
         return;
@@ -2077,6 +2136,9 @@ export async function runOpenTui(options: OpenTuiOptions): Promise<void> {
           ? {}
           : { signal: runController.signal }),
         ...(options.debug === true ? { debug: true } : {}),
+        ...(selectedSkillNames.length === 0
+          ? {}
+          : { skills: selectedSkillNames, skillService }),
         context: { secrets },
         tools: {
           shellMode: options.shellMode ?? "ask",
