@@ -10,6 +10,10 @@ import {
   type RunTuiOptions,
 } from "./src/ui/tui.ts";
 import { openSessionStore } from "./src/session/store.ts";
+import {
+  createSkillService,
+  formatSkillDiscoveryList,
+} from "./src/skills/service.ts";
 import { runWeb } from "./src/ui/web.ts";
 
 export { runTui, type RunTuiOptions } from "./src/ui/tui.ts";
@@ -33,6 +37,7 @@ function printHelp(): void {
       "  itemd             Start the interactive terminal interface",
       "  itemd --web       Start the browser interface",
       "  itemd --sessions  List the 10 most recent sessions",
+      "  itemd --skills    List available global and workspace skills",
       "  itemd --resume <session-id>  Resume a saved session",
       "  itemd --auto      Execute approved shell-policy commands without prompts",
       "  itemd --debug     Log redacted raw model API responses to traces",
@@ -133,6 +138,16 @@ async function listSessions(): Promise<void> {
   }
 }
 
+async function listSkills(): Promise<void> {
+  const workspaceRoot = await realpath(process.cwd());
+  const service = createSkillService({
+    workspaceRoot,
+    env: process.env,
+  });
+  const discovery = await service.list();
+  console.log(formatSkillDiscoveryList(discovery));
+}
+
 if (import.meta.main) {
   const args = process.argv.slice(2);
   const command = args[0];
@@ -168,6 +183,11 @@ if (import.meta.main) {
   } else if (args.length === 1 && command === "--sessions") {
     await listSessions().catch((error: unknown) => {
       console.error(`[session error] ${getErrorMessage(error)}`);
+      process.exitCode = 1;
+    });
+  } else if (args.length === 1 && command === "--skills") {
+    await listSkills().catch((error: unknown) => {
+      console.error(`[skills error] ${getErrorMessage(error)}`);
       process.exitCode = 1;
     });
   } else if (tuiOptions !== null) {
